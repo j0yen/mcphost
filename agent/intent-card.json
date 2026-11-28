@@ -1,9 +1,9 @@
 {
   "schema": "autobuilder.intent_card.v1",
-  "prd_source": "/home/jsy/Documents/PRDs/build-queue/PRD-mcphost-export-data-class-completeness-v2.md",
-  "intent_slug": "mcphost-export-data-class-completeness-v2",
-  "root_motivation": "WHO: the coding agent asked for a data-subject access request, the customer leaving, and Joe answering 'is the export complete?'. WHAT: an export whose completeness is a test, and a manifest a human can read as the record of what was and was not included. WHY: a DSAR answered from an archive that silently omits calls, audit rows and blobs is incomplete and nobody can tell; a schema walk that fails CI for any tenant-scoped table that is neither an archive class nor a documented exclusion makes completeness a checked fact.",
-  "user_persona": "An autonomous coding agent that runs host.export, reads manifest.json (data_classes with sha256, excluded with reasons) and tells its user exactly what the archive holds and omits, polls host.runs.get for entries_done/entries_total, and an operator who adds a table with tenant_id and is told by CI to archive it or exclude it with a reason.",
+  "prd_source": "/home/jsy/Documents/PRDs/build-queue/PRD-mcphost-table-sql-exec-and-grammar.md",
+  "intent_slug": "mcphost-table-sql-exec-and-grammar",
+  "root_motivation": "WHO: the agent keeping a user's table current, and the owner who says 'mark order 17 shipped'. WHAT: one DML verb, one by-example verb, and refusals that name the position and the allowed grammar. WHY: the only write today is host.table.append, so correcting one row means a duplicate or a drop and recreate, and a refusal names nothing the agent may send instead.",
+  "user_persona": "An agent that already writes GROUP BY for a recipe and sends host.table.exec(sql='UPDATE orders SET status=... WHERE id=17'), or a SQL-averse persona calling host.table.find(table, where), or a python tool calling mcphost.table.exec.",
   "unfakeable_metric": {
     "name": "acceptance_tests_passing_count",
     "lower_is_better": false,
@@ -14,57 +14,57 @@
     {
       "id": "AC1",
       "level": "MUST",
-      "description": "Given a migrated db, When the schema walk runs with its covered set fixed to the source tables of the 14 ArchiveEntry variants shipped at 6c0de78 and an empty exclusions list, Then the uncovered list is non-empty and includes calls, tenant_audit and blobs.",
-      "test": "tests/expc_ac01_schema_walk_finds_uncovered.rs"
+      "description": "Given `host.table.exec` statements containing `ATTACH`, `PRAGMA`, `load_extension(...)`, `readfile(...)`, a `CREATE TRIGGER`, or an INSERT whose subquery is not a plain SELECT, When each runs, Then each is refused `table_exec_rejected` and the tenant's file, schema and pragmas are unchanged.",
+      "test": "tests/tsql_ac01_exec_refuses_escape_statements.rs"
     },
     {
       "id": "AC2",
       "level": "MUST",
-      "description": "Given EXPORT_EXCLUSIONS as shipped and the covered set from ArchiveEntry::source_tables, When the same walk runs, Then the uncovered list is empty; Given a test copy that adds table foo(tenant_id), Then the check fails naming foo.",
-      "test": "tests/expc_ac02_exclusions_complete_and_foo_fails.rs"
+      "description": "Given a table with 3 rows, When `host.table.exec(sql=\"UPDATE t SET a=1 WHERE id=2\")` runs, Then the response is `{changed: 1, table: \"t\"}`, a following `host.table.query` shows the change, `bump_change_counter` ran with `rewrite=true`, a `dry_run` call changes nothing, and a `host.table.append` right after succeeds (`query_only` not left on).",
+      "test": "tests/tsql_ac02_update_one_row_dry_run_and_append_after.rs"
     },
     {
       "id": "AC3",
       "level": "MUST",
-      "description": "Given a tenant with 2 threads of 3 messages, 4 calls, 1 secret and 2 blobs, When host.export completes, Then threads.jsonl holds 6 rows, secrets.txt the name, no entry holds the secret value, calls.jsonl has 4 lines, blobs/index.json lists 2 ids, and manifest.json.data_classes has one row per class with sha256 over that class's entries in path order.",
-      "test": "tests/expc_ac03_archive_carries_every_class_with_sha256.rs"
+      "description": "Given `DELETE FROM t` without WHERE, When exec runs, Then it is refused `table_exec_rejected` with `data.allowed` containing `DELETE FROM <table> WHERE \u2026` and no row is deleted.",
+      "test": "tests/tsql_ac03_where_less_delete_and_update_refused.rs"
     },
     {
       "id": "AC4",
       "level": "MUST",
-      "description": "Given an export running at 100/400 entries, When host.export is called again, Then export_in_progress {run_id, entries_done: 100, entries_total: 400} and no second run row exists; host.runs.get shows the same counters.",
-      "test": "tests/expc_ac04_second_export_call_answers_in_progress.rs"
+      "description": "Given `SELEC * FROM t`, When `host.table.query` runs, Then the refusal carries `data.line = 1`, `data.column = 1` and `data.allowed` equal to `allowed_statement_forms()`; a test parses each `allowed` form back to a statement kind and asserts the set equals the validator's accepted set.",
+      "test": "tests/tsql_ac04_refusal_carries_position_and_generated_grammar.rs"
     },
     {
       "id": "AC5",
       "level": "MUST",
-      "description": "Given a Free tenant whose blobs rows sum to 60 MB, When host.export is called with include_blobs: true, Then it is refused quota_exceeded {export_bytes_max} before a run row exists or any blob byte is read; with include_blobs absent the export carries blobs/index.json only.",
-      "test": "tests/expc_ac05_include_blobs_refused_over_export_bytes_max.rs"
+      "description": "Given a plan with `table_rows_max` reached, When exec runs an INSERT, Then `quota_exceeded` names `table_rows_max` with the same `data` keys `table_append` uses; Given two concurrent exec calls on the same row, Then both complete and `changed` sums to 2.",
+      "test": "tests/tsql_ac05_quota_and_concurrency.rs"
     },
     {
       "id": "AC6",
       "level": "MUST",
-      "description": "Given calllog::CallRow, When the keys of a calls.jsonl line are compared to CallRow::FIELDS and paged::CallsList::FIELDS, Then they are equal.",
-      "test": "tests/expc_ac06_calls_lines_use_the_call_row_fields.rs"
+      "description": "Given `host.table.find(table=\"t\", where={\"amount\": {\">\": 500}, \"status\": \"open\"})`, When it runs, Then rows match the parameterised SELECT and `data.sql` shows it; Given an unknown operator `\"~\"`, Then the refusal lists `allowed_operators` and the table's columns.",
+      "test": "tests/tsql_ac06_find_by_example.rs"
     },
     {
       "id": "AC7",
       "level": "MUST",
-      "description": "Given docs/tools.md, When the layout render test runs, Then the committed Archive layout table and excluded-classes table equal the render of ArchiveEntry::layout() and EXPORT_EXCLUSIONS.",
-      "test": "tests/expc_ac07_docs_layout_tables_equal_the_render.rs"
+      "description": "Given a python tool calling `mcphost.table.exec(\"INSERT INTO t (id,a) VALUES (9,1)\")`, When called via `host.tool_call`, Then the row exists and `host.table.query_log` shows `statement_kind: insert, changed: 1`.",
+      "test": "tests/tsql_ac07_python_exec.rs"
     },
     {
       "id": "AC8",
       "level": "MUST",
-      "description": "Given prod after deploy, When a synthetic tenant is exported and its manifest.json read, Then data_classes lists at least 12 classes and excluded names meter_events (Live; evidence: MCPHOST_LIVE=1 MCPHOST_URL=https://mcphost.dev cargo test --test expc_ac08_live_prod_manifest_classes)",
-      "test": "deferred: Live (prod; evidence: MCPHOST_LIVE=1 MCPHOST_URL=https://mcphost.dev cargo test --test expc_ac08_live_prod_manifest_classes)"
+      "description": "Given prod after deploy, When the joe-test tenant runs `host.table.exec` with a one-row UPDATE through the MCP endpoint, Then `changed` is 1 and `host.table.query_log(limit=1)` returns that statement (Live; evidence: `examples/database-in-a-minute/proof.sh --exec-check`, a mode this PRD's builder adds, key read from the tenant env file, never printed) [deferred: Live, operator-provisioned prod run]",
+      "test": "examples/database-in-a-minute/proof.sh"
     }
   ],
   "scope": [
-    "src/export.rs (Exclusion, EXPORT_EXCLUSIONS, tenant_scoped_tables/uncovered_tenant_tables, ArchiveEntry::source_tables/class_name and the calls, tenant_audit, audit_chain, oauth_audit, triggers, blob index and blob classes, manifest data_classes/excluded, export_in_progress, progress writes); src/db.rs (export_table_rows); src/import.rs (new classes read as history only; write_progress shared); src/runs.rs (host.runs.get progress for export runs); src/handler.rs (host.export include_blobs); src/gendocs.rs and docs/tools.md (layout and excluded-classes tables); generated contracts, SDKs, docs/errors.md and docs/openapi.json for the new argument and error code."
+    "src/table/exec.rs (allowed_statement_forms, validate_exec_structure, table_exec); src/table/find.rs (by-example compile, table_find); src/tables.rs (table_exec_rejected, positioned refusals, query-log statement_kind/changed); src/handler.rs, src/handler/arms.rs, src/dispatch_table.rs, src/write_verbs.rs (host.table.exec dry run), src/kinds/python.rs (mcphost.table.exec/find); descriptors, output schemas, generated contracts, docs, SDKs, llms.txt; examples/database-in-a-minute/proof.sh --exec-check."
   ],
   "non_goals": [
-    "Org export; import of the new classes (export only, skipped on import); secret values; the end-user archive and the handle CSV; archive classes for tables the walk lists as excluded 'not yet archived'; the AC 8 prod read (operator-provisioned, deferred)."
+    "DDL through SQL; multi-statement batches; cross-tenant joins; transactions spanning calls; the llms.txt recipe example; the AC 8 prod run (operator-provisioned, deferred)."
   ],
   "hard_constraints": {
     "rust_edition": "2024",
@@ -74,50 +74,54 @@
     "msrv": null,
     "additional": {
       "no_version_bump": "No version file is bumped; wm-build land bumps and tags.",
-      "walk_is_the_valid_set": "The schema walk decides what is uncovered; no document lists tables by hand and docs/tools.md tables are rendered from the enum and EXPORT_EXCLUSIONS.",
-      "secrets_never_exported": "secrets.txt carries names only and no archive entry holds a secret value."
+      "one_grammar": "allowed_statement_forms() is the only list of exec statement forms; the validator, the refusal data.allowed and the tests read it.",
+      "query_only_restored": "QueryOnlyGuard restores PRAGMA query_only on every exit path."
     }
   },
   "five_whys_trace": [
     {
       "why": 1,
-      "q": "Why can an agent not say whether an export is everything the host holds?",
-      "a": "The archive is the ArchiveEntry set and nothing compares it to the schema."
+      "q": "Why does an agent duplicate or recreate a table to fix a row?",
+      "a": "host.table.append only inserts whole rows and refuses a duplicate key."
     },
     {
       "why": 2,
-      "q": "Why does nothing compare it?",
-      "a": "Tables were added over time with a tenant_id and no step asked whether the export carried them."
+      "q": "Why is there no update or delete?",
+      "a": "validate_query_structure accepts only Statement::Query, so the read guard doubled as the only write policy."
     },
     {
       "why": 3,
-      "q": "Why does the manifest not say what is left out?",
-      "a": "It lists entries only; no class or exclusion is recorded in it."
+      "q": "Why not widen the query verb?",
+      "a": "query runs under query_only with read guards; DML needs its own gate, quota check and change counter."
     },
     {
       "why": 4,
-      "q": "Why must the valid set be the schema?",
-      "a": "A hand-kept list of tables drifts the first time a migration lands; the schema walk fails CI at that moment."
+      "q": "Why do refusals not teach the agent?",
+      "a": "query_rejected carries a reason string with no position and no allowed set."
     },
     {
       "why": 5,
-      "q": "Why a typed in-progress error with counters?",
-      "a": "An agent that gets the same run id back cannot tell a stuck export from a slow one."
+      "q": "Why generate the grammar from the allowlist?",
+      "a": "a hand-written allowed list drifts from the validator, so one function feeds both and a test parses each form back."
     }
   ],
-  "created_at": "2026-11-12T00:00:00Z",
+  "created_at": "2026-11-13T00:00:00Z",
   "ambiguities_resolved": [
     {
-      "question": "Which tenant-scoped tables are archive classes and which are exclusions?",
-      "resolution": "The walk surfaced calls, tenant_audit, audit_chain, oauth_audit, triggers and blobs as classes; the other tables are exclusions with a reason, and tenant-held data no class carries yet is stated as 'not yet archived' in the manifest rather than left out silently."
+      "question": "Upsert spelling: INSERT OR REPLACE as well as ON CONFLICT?",
+      "resolution": "Both are accepted, as SQLite accepts both."
     },
     {
-      "question": "What does the class table column name?",
-      "resolution": "The class's source tables joined by a comma; empty for a class read from the tenant's own table file or computed."
+      "question": "Does find return the SQL it compiled?",
+      "resolution": "Yes: data.sql and data.params, plus total."
     },
     {
-      "question": "What counts as an entry in entries_total?",
-      "resolution": "Every archive entry except manifest.json, the same count host.import uses."
+      "question": "When is the table_rows_max ceiling checked for exec?",
+      "resolution": "After execution inside one BEGIN IMMEDIATE transaction, rolling back on excess."
+    },
+    {
+      "question": "Which error family does table_exec_rejected use?",
+      "resolution": "Storage, so shp_ac01 does not flag it as an unlisted Args refusal."
     }
   ]
 }

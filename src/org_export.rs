@@ -55,8 +55,11 @@ pub async fn export(state: &AppState, tenant: &Tenant, args: &Value) -> Result<V
         )
         .await?;
     let run_id = match outcome {
+        // Answers exactly as `host.export` does for its own duplicate
+        // (PRD-mcphost-org-export-and-offboard-v2 AC7): `export_in_progress`
+        // naming the running run and its counters.
         StartExportRun::AlreadyRunning(existing) => {
-            return Ok(json!({"run_id": existing, "status": "running"}));
+            return Err(crate::export::export_in_progress(state, tenant, &existing).await?);
         }
         StartExportRun::Started(new_id) => new_id,
     };

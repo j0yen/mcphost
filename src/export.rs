@@ -159,7 +159,7 @@ pub async fn export(state: &AppState, tenant: &Tenant, args: &Value) -> Result<V
 /// `{run_id, started_unix, entries_done, entries_total}`, the counters read
 /// from the run's progress key (`entries_total` is `null` until the collector
 /// has counted, and `entries_done` is 0).
-async fn export_in_progress(state: &AppState, tenant: &Tenant, run_id: &str) -> Result<AppError, AppError> {
+pub(crate) async fn export_in_progress(state: &AppState, tenant: &Tenant, run_id: &str) -> Result<AppError, AppError> {
     let started_unix = state.db.get_run(run_id.to_string(), tenant.id).await?.map(|r| r.started_unix);
     let progress = match state
         .db
