@@ -374,7 +374,8 @@ const MIGRATION_0140: &str = include_str!("../migrations/0140_synthetic_tenant_p
 const MIGRATION_0141: &str = include_str!("../migrations/0141_slo_targets.sql");
 /// PRD-mcphost-org-export-and-offboard-v2 R4/R5: `orgs.offboarded_unix`.
 const MIGRATION_0142: &str = include_str!("../migrations/0142_org_offboard.sql");
-/// PRD-mcphost-pii-tagging-and-log-redaction-v2 R1: `tools.pii_args_json`.
+/// PRD-mcphost-pii-tagging-and-log-redaction-v2 R1: `tools.pii_args_json`;
+/// R2 (Sol R9-001): `messages.dedupe_key_digest`.
 const MIGRATION_0143: &str = include_str!("../migrations/0143_tool_pii_args.sql");
 /// PRD-mcphost-elicitation-with-ask-fallback R5: `asks.channel`.
 const MIGRATION_0105: &str = include_str!("../migrations/0105_asks_channel.sql");
@@ -3702,14 +3703,24 @@ impl Db {
         Ok(())
     }
 
-    /// PRD-mcphost-pii-tagging-and-log-redaction-v2 R1: gated on
-    /// `tools.pii_args_json` (the batch is an `ALTER`, so a rerun must skip it).
+    /// PRD-mcphost-pii-tagging-and-log-redaction-v2 R1/R2: gated on each
+    /// added column (the batch is `ALTER`s, so a rerun must skip them). A
+    /// database migrated by an unreleased draft of 0143 (`tools.pii_args_json`
+    /// only) gets the `messages` part alone: the statements from its
+    /// `ALTER TABLE messages` on.
     fn migrate_0143_tool_pii_args(conn: &Connection) -> Result<(), AppError> {
-        let has_column: bool = conn
-            .prepare("SELECT 1 FROM pragma_table_info('tools') WHERE name = 'pii_args_json'")?
-            .exists([])?;
-        if !has_column {
+        let has = |table: &str, column: &str| -> Result<bool, AppError> {
+            Ok(conn
+                .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?
+                .exists(params![table, column])?)
+        };
+        if !has("tools", "pii_args_json")? {
             conn.execute_batch(MIGRATION_0143)?;
+        } else if !has("messages", "dedupe_key_digest")? {
+            let at = MIGRATION_0143
+                .find("ALTER TABLE messages")
+                .ok_or_else(|| AppError::Internal("migration 0143 has no messages part".to_string()))?;
+            conn.execute_batch(&MIGRATION_0143[at..])?;
         }
         Ok(())
     }
@@ -16203,10 +16214,13 @@ impl Db {
         now_ms: i64,
     ) -> Result<Option<SendOutcome>, AppError> {
         // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: `insert_message`
-        // stores a tagged key as its digest and any other key as given. The
-        // lookup matches either form whatever the current scope (review
-        // finding PIIR-R4-001), so a retry crossing into or out of a tagged
-        // call still dedupes; the raw key is only a query parameter here.
+        // stores a tagged key's digest in `dedupe_key_digest` and any other
+        // key as given in `dedupe_key`. The lookup matches either form
+        // whatever the current scope (review finding PIIR-R4-001), so a retry
+        // crossing into or out of a tagged call still dedupes; the raw key is
+        // only a query parameter here. Each form is matched only in its own
+        // column (Sol R9-001), so a raw key that spells another key's digest
+        // is a key of its own, as on main.
         let digest = crate::logsink::digest_key(key);
         // (message_id, thread_id, seq, created_unix_ms, refused_json, created_at)
         type DedupeRow = (String, String, i64, i64, Option<String>, String);
@@ -16215,7 +16229,8 @@ impl Db {
             // was never cleared, and the newer is the one a resend means.
             let mut stmt = conn.prepare(
                 "SELECT id, thread_id, seq, created_unix_ms, refused_json, created_at FROM messages \
-                 WHERE from_tenant_id = ?1 AND dedupe_key IN (?2, ?3) ORDER BY created_unix_ms DESC, rowid DESC",
+                 WHERE from_tenant_id = ?1 AND (dedupe_key = ?2 OR dedupe_key_digest = ?3) \
+                 ORDER BY created_unix_ms DESC, rowid DESC",
             )?;
             stmt.query_map(params![sender_id, key, digest], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
@@ -16225,7 +16240,10 @@ impl Db {
         let mut live = None;
         for row in rows {
             if now_ms - row.3 >= MSG_DEDUPE_WINDOW_MS {
-                conn.execute("UPDATE messages SET dedupe_key = NULL WHERE id = ?1", params![row.0])?;
+                conn.execute(
+                    "UPDATE messages SET dedupe_key = NULL, dedupe_key_digest = NULL WHERE id = ?1",
+                    params![row.0],
+                )?;
             } else if live.is_none() {
                 live = Some(row);
             }
@@ -16304,7 +16322,12 @@ impl Db {
         // dedupe key (a stable digest, so a resend still finds this row) and
         // the refused addresses.
         let in_reply_to = in_reply_to.map(|r| crate::logsink::LogSink::Message.write_through_with(pii, r));
-        let dedupe_key = &dedupe_key.as_deref().map(|k| crate::logsink::LogSink::Message.write_through_key_with(pii, k));
+        let stored_key = dedupe_key.as_deref().map(|k| crate::logsink::LogSink::Message.write_through_key_with(pii, k));
+        let (dedupe_key, dedupe_key_digest) = match stored_key {
+            Some(crate::logsink::StoredKey::Raw(k)) => (Some(k), None),
+            Some(crate::logsink::StoredKey::Digest(d)) => (None, Some(d)),
+            None => (None, None),
+        };
         let refused: Vec<(String, &'static str)> = refused
             .iter()
             .map(|(address, code)| (crate::logsink::LogSink::Message.write_through_with(pii, address), *code))
@@ -16326,11 +16349,12 @@ impl Db {
         conn.execute(
             "INSERT INTO messages \
                  (id, thread_id, seq, from_tenant_id, from_address, body, data_json, in_reply_to, \
-                  dedupe_key, synthetic, source_class, created_at, created_unix_ms, refused_json, urgent) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                  dedupe_key, synthetic, source_class, created_at, created_unix_ms, refused_json, urgent, \
+                  dedupe_key_digest) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 message_id, thread_id, seq, from_tenant_id, from_address, body, data_json, in_reply_to,
-                dedupe_key, synthetic, source_class, now, now_ms, refused_json, urgent
+                dedupe_key, synthetic, source_class, now, now_ms, refused_json, urgent, dedupe_key_digest
             ],
         )?;
         for recipient_id in deliver_ids {

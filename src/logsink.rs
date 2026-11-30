@@ -126,23 +126,35 @@ impl LogSink {
 
     /// [`Self::write_through_with`] for a lookup key (a message's
     /// `dedupe_key`): a key holding a tagged value is stored as
-    /// [`digest_key`] of the raw key, so the same raw key still finds its
-    /// row and two different tagged keys never collide on one marker; any
-    /// other key is stored as given. A lookup matches either stored form
-    /// (the raw key or its digest) whatever the current scope, so a retry
-    /// that crosses into or out of a tagged call still finds its row.
-    pub fn write_through_key_with(self, pii: &PiiSet, key: &str) -> String {
+    /// [`digest_key`] of the raw key ([`StoredKey::Digest`]), so the same raw
+    /// key still finds its row and two different tagged keys never collide
+    /// on one marker; any other key is stored as given ([`StoredKey::Raw`]).
+    /// A lookup matches either stored form (the raw key as a raw key, its
+    /// digest as a digest) whatever the current scope, so a retry that
+    /// crosses into or out of a tagged call still finds its row. The two
+    /// forms are kept apart (Sol R9-001): a raw key that spells a digest is
+    /// still a raw key, never the digest of another.
+    pub fn write_through_key_with(self, pii: &PiiSet, key: &str) -> StoredKey {
         let _ = self;
         if pii.redact(key) == key {
-            return key.to_string();
+            return StoredKey::Raw(key.to_string());
         }
-        digest_key(key)
+        StoredKey::Digest(digest_key(key))
     }
 
     /// [`Self::write_through_json_with`] with the current call's set.
     pub fn write_through_json(self, text: &str) -> String {
         self.write_through_json_with(&current(), text)
     }
+}
+
+/// How [`LogSink::write_through_key_with`] stores a lookup key: as given, or
+/// as its digest. The two are stored apart (`messages.dedupe_key` and
+/// `messages.dedupe_key_digest`), so neither form is read as the other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StoredKey {
+    Raw(String),
+    Digest(String),
 }
 
 /// The stored form of a lookup key holding a tagged value: [`REDACTION`]
@@ -235,7 +247,12 @@ const MAX_REDACT_PASSES: usize = 8;
 /// runs and its caller's result is unchanged, as for any tagged call.
 #[derive(Clone, Debug, Default)]
 pub struct PiiSet {
+    /// The tagged argument names, in declaration order, each once.
     keys: Vec<String>,
+    /// `keys` again, for membership (Sol R9-002 / Claude R9-001): a lookup
+    /// per object key of a request, and every merge, is one hash probe
+    /// rather than a walk over every name.
+    key_set: HashSet<String>,
     needles: Vec<(String, String)>,
     /// The needle forms of `needles`, for de-duplication.
     forms: HashSet<String>,
@@ -268,7 +285,10 @@ impl PiiSet {
                 flatten(v, &mut leaves);
             }
         }
-        let mut set = PiiSet { keys: names.to_vec(), overflow: leaves.overflow, ..Default::default() };
+        let mut set = PiiSet { overflow: leaves.overflow, ..Default::default() };
+        for name in names {
+            set.push_key(name);
+        }
         for leaf in leaves.list {
             if set.overflow {
                 break;
@@ -283,6 +303,21 @@ impl PiiSet {
         }
         set.settle(true);
         set
+    }
+
+    /// Adds one argument name unless already held.
+    fn push_key(&mut self, name: &str) {
+        if !self.has_key(name) {
+            self.key_set.insert(name.to_string());
+            self.keys.push(name.to_string());
+        }
+    }
+
+    /// `true` when `name` is a tagged argument name: one hash probe.
+    pub fn has_key(&self, name: &str) -> bool {
+        #[cfg(test)]
+        tally(1);
+        self.key_set.contains(name)
     }
 
     /// Adds one needle form unless it is empty or already held.
@@ -316,7 +351,7 @@ impl PiiSet {
     /// needle, no overflow this set does not already have.
     pub fn covers(&self, other: &PiiSet) -> bool {
         (self.overflow || !other.overflow)
-            && other.keys.iter().all(|k| self.keys.contains(k))
+            && other.keys.iter().all(|k| self.has_key(k))
             && (self.overflow || other.needles.iter().all(|(f, _)| self.forms.contains(f)))
     }
 
@@ -326,9 +361,7 @@ impl PiiSet {
     pub fn union(&self, other: &PiiSet) -> PiiSet {
         let mut out = self.clone();
         for k in &other.keys {
-            if !out.keys.contains(k) {
-                out.keys.push(k.clone());
-            }
+            out.push_key(k);
         }
         out.overflow |= other.overflow;
         let before = out.needles.len();
@@ -996,12 +1029,16 @@ mod tests {
     #[test]
     fn a_tagged_lookup_key_is_stored_as_a_stable_digest() {
         let set = PiiSet::from_args(&["email".to_string()], &json!({"email": "a@b.io"}));
-        let k1 = LogSink::Message.write_through_key_with(&set, "order-a@b.io");
+        let StoredKey::Digest(k1) = LogSink::Message.write_through_key_with(&set, "order-a@b.io") else {
+            panic!("a tagged key is stored as a digest");
+        };
         assert!(!k1.contains("a@b.io") && k1.starts_with(REDACTION), "{k1}");
-        assert_eq!(LogSink::Message.write_through_key_with(&set, "order-a@b.io"), k1, "same raw key, same stored key");
+        assert_eq!(LogSink::Message.write_through_key_with(&set, "order-a@b.io"), StoredKey::Digest(k1.clone()), "same raw key, same stored key");
         let other = PiiSet::from_args(&["email".to_string()], &json!({"email": "c@d.io"}));
-        assert_ne!(LogSink::Message.write_through_key_with(&other, "order-c@d.io"), k1, "different values never collide");
-        assert_eq!(LogSink::Message.write_through_key_with(&set, "plain-key"), "plain-key");
+        assert_ne!(LogSink::Message.write_through_key_with(&other, "order-c@d.io"), StoredKey::Digest(k1.clone()), "different values never collide");
+        assert_eq!(LogSink::Message.write_through_key_with(&set, "plain-key"), StoredKey::Raw("plain-key".to_string()));
+        // Sol R9-001: an untagged key that spells a digest stays a raw key.
+        assert_eq!(LogSink::Message.write_through_key_with(&PiiSet::default(), &k1), StoredKey::Raw(k1.clone()));
     }
 
     #[test]
@@ -1567,6 +1604,70 @@ mod bound_tests {
         // walk over every needle reinstated) runs: 1536 needles x 20000
         // leaves breaks the budget about 30 times over.
         many_small_leaves_redact_in_work_linear_in_needles_and_document(512, 20_000).await;
+    }
+
+    /// Sol R9-002 / Claude R9-001: `names` declared tagged argument names,
+    /// none present (so no needle), and `objects` small untagged objects.
+    /// The trace looks every object key up among the tagged names; that work,
+    /// each name probe [`tally`]ed, is held to a constant times the names
+    /// plus the document bytes. The replaced lookup walked every name per
+    /// key: 4096 names x 100000 objects, 4.1e8 comparisons, at the review's
+    /// size.
+    async fn many_tagged_names_trace_in_work_linear_in_names_and_document(names: usize, objects: usize) {
+        let names: Vec<String> = (0..names).map(|i| format!("n{i}")).collect();
+        let args = json!({"items": vec![json!({"q": 0}); objects]});
+        let doc = args.to_string();
+        assert!(doc.len() < 1 << 20, "fits a 1 MiB request: {}", doc.len());
+        let started = Instant::now();
+        scoped(async {
+            arm(&names, &args);
+            let set = current();
+            assert_eq!(set.keys().len(), names.len(), "premise: every name is declared");
+            assert!(set.needles().is_empty(), "premise: no tagged value is present");
+            let budget = 8 * (names.len() + doc.len());
+
+            let (trace, work) = tallied(|| crate::calltrace::build_trace(&HashMap::new(), "ns.t", &args, None, None));
+            println!("build_trace: {work} work, budget {budget}");
+            assert!(work > objects, "premise: every object key is a counted name probe: {work}");
+            assert!(work <= budget, "build_trace: {work} work over a budget of {budget}");
+            let request: Value = serde_json::from_str(&trace.request_json).expect("JSON");
+            assert_eq!(request["args"]["_truncated"], json!(true), "{request}");
+        })
+        .await;
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(20), "took {elapsed:?}");
+    }
+
+    #[tokio::test]
+    async fn many_tagged_names_at_the_review_size_trace_in_linear_work() {
+        // The review's case: 4096 optional tagged properties and an untagged
+        // array of 100000 `{"q":0}` objects, under 1 MiB.
+        many_tagged_names_trace_in_work_linear_in_names_and_document(4096, 100_000).await;
+    }
+
+    #[tokio::test]
+    async fn many_tagged_names_at_a_reduced_size_trace_in_linear_work() {
+        // The same shape scaled down, so the known-bad control (a walk over
+        // every name per key) runs: 512 names x 20000 keys breaks the
+        // budget about 8 times over.
+        many_tagged_names_trace_in_work_linear_in_names_and_document(512, 20_000).await;
+    }
+
+    #[test]
+    fn a_merge_probes_each_name_once() {
+        // The union and the cover check of two sets of `n` names each cost
+        // one probe per name, not one walk over the other set's names.
+        let n = 4096;
+        let a: Vec<String> = (0..n).map(|i| format!("a{i}")).collect();
+        let b: Vec<String> = (0..n).map(|i| format!("b{i}")).collect();
+        let (a, b) = (PiiSet::from_args(&a, &json!({})), PiiSet::from_args(&b, &json!({})));
+        let (both, work) = tallied(|| a.union(&b));
+        assert!(work <= 4 * n, "union: {work} probes for {n} names");
+        assert_eq!(both.keys().len(), 2 * n);
+        assert_eq!(&both.keys()[..n], a.keys(), "declaration order is kept");
+        let (covered, work) = tallied(|| both.covers(&a) && both.covers(&b) && !a.covers(&b));
+        assert!(covered);
+        assert!(work <= 4 * n, "covers: {work} probes for {n} names");
     }
 
     #[tokio::test]

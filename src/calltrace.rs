@@ -281,7 +281,9 @@ pub struct Redactor {
     /// personal-data values and argument names. Kept apart from `needles`:
     /// the secret replacement above is unchanged, and the personal-data pass
     /// ([`crate::logsink::PiiSet::redact`]) runs over its result.
-    pii: crate::logsink::PiiSet,
+    /// Shared with the call's scope (Claude R9-002), so a trace neither
+    /// copies the set nor builds a matcher of its own.
+    pii: std::sync::Arc<crate::logsink::PiiSet>,
 }
 
 impl Redactor {
@@ -291,14 +293,14 @@ impl Redactor {
             .filter(|(_, v)| v.len() >= MIN_NEEDLE)
             .map(|(name, v)| (v.clone(), format!("{{{{ secret.{name} }}}}")))
             .collect();
-        Self { needles, pii: crate::logsink::PiiSet::default() }
+        Self { needles, pii: Default::default() }
     }
 
     /// Adds the call's tagged personal-data values and argument names (the
     /// 3-character floor of [`crate::logsink::MIN_PII_NEEDLE`] lives in the
     /// set, not here). They never join the secret needles.
-    pub fn with_pii(mut self, pii: &crate::logsink::PiiSet) -> Self {
-        self.pii = pii.clone();
+    pub fn with_pii(mut self, pii: std::sync::Arc<crate::logsink::PiiSet>) -> Self {
+        self.pii = pii;
         self
     }
 
@@ -311,7 +313,7 @@ impl Redactor {
                         if secret_looking(k) {
                             self.learn(v);
                             (k.clone(), json!("***"))
-                        } else if self.pii.keys().contains(k) {
+                        } else if self.pii.has_key(k) {
                             // Its values are needles of the personal-data set.
                             (k.clone(), json!("***"))
                         } else {
@@ -383,7 +385,7 @@ pub fn build_trace(
     capture: Option<&SharedCapture>,
     error: Option<Value>,
 ) -> crate::db::NewCallTrace {
-    let mut redactor = Redactor::new(secrets).with_pii(&crate::logsink::current());
+    let mut redactor = Redactor::new(secrets).with_pii(crate::logsink::current());
     let mut request = json!({"tool": tool, "args": redactor.value(args)});
     let mut request_json = request.to_string();
     if request_json.len() > REQUEST_BYTES {
@@ -451,6 +453,21 @@ pub fn unresolved_secret_key(args: &mut Value, secrets: &HashMap<String, String>
     walk(args, "args", secrets)
 }
 
+/// The `replay_needs_secret` message for the key [`unresolved_secret_key`]
+/// returned. A key holding the marker is an argument NAME a tagged value
+/// took (Claude R9-003): `replay.args` cannot clear it, since the stored key
+/// keeps the marker, so the message says the full arguments are needed, as
+/// the `_truncated` refusal does.
+pub fn replay_refusal_message(key: &str) -> String {
+    if key.contains(crate::logsink::REDACTION) {
+        format!(
+            "an argument name in the recorded request was redacted ('{key}'), so it cannot be replayed; pass the full replay.args"
+        )
+    } else {
+        format!("'{key}' is still masked in the recorded request; pass its value in replay.args")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -511,14 +528,14 @@ mod tests {
         assert_eq!(r.text("a hunter2-extended b hunter2 c"), "a {{ secret.LONG }} b {{ secret.SHORT }} c");
     }
 
-    fn pii(args: Value) -> crate::logsink::PiiSet {
+    fn pii(args: Value) -> std::sync::Arc<crate::logsink::PiiSet> {
         let names: Vec<String> = args.as_object().expect("object").keys().cloned().collect();
-        crate::logsink::PiiSet::from_args(&names, &args)
+        std::sync::Arc::new(crate::logsink::PiiSet::from_args(&names, &args))
     }
 
     #[test]
     fn with_pii_keeps_tagged_values_out_of_the_secret_needles() {
-        let r = Redactor::new(&secrets(&[("S", "hunter2-value")])).with_pii(&pii(json!({"email": "alice@example.com"})));
+        let r = Redactor::new(&secrets(&[("S", "hunter2-value")])).with_pii(pii(json!({"email": "alice@example.com"})));
         assert_eq!(r.needles, vec![("hunter2-value".to_string(), "{{ secret.S }}".to_string())]);
         assert_eq!(r.text("hunter2-value alice@example.com"), "{{ secret.S }} [redacted:pii]");
     }
@@ -527,7 +544,7 @@ mod tests {
     fn the_personal_data_pass_runs_after_the_secret_replacement_and_spares_its_placeholders() {
         // A tagged value that also occurs inside a placeholder (`secret`) is
         // redacted where it stands in raw text, never inside `{{ secret.S }}`.
-        let mut r = Redactor::new(&secrets(&[("S", "hunter2-value")])).with_pii(&pii(json!({"word": "secret", "email": "alice@example.com"})));
+        let mut r = Redactor::new(&secrets(&[("S", "hunter2-value")])).with_pii(pii(json!({"word": "secret", "email": "alice@example.com"})));
         assert_eq!(
             r.text("hunter2-value secret alice@example.com"),
             "{{ secret.S }} [redacted:pii] [redacted:pii]"
@@ -542,7 +559,7 @@ mod tests {
     #[test]
     fn a_tool_authored_placeholder_is_not_a_hiding_place_for_a_tagged_value() {
         // Sol PIIR-R6-002: `{{ secret.a@b.io }}` printed by the tool itself.
-        let r = Redactor::new(&secrets(&[("S", "hunter2-value")])).with_pii(&pii(json!({"email": "a@b.io"})));
+        let r = Redactor::new(&secrets(&[("S", "hunter2-value")])).with_pii(pii(json!({"email": "a@b.io"})));
         let out = r.text("hunter2-value {{ secret.a@b.io }} a@b.io");
         assert_eq!(out, "{{ secret.S }} [redacted:pii] [redacted:pii]");
         // The generated placeholder survives the sink's second pass too.
@@ -560,5 +577,11 @@ mod tests {
         let mut args = stored["args"].clone();
         assert_eq!(args, json!({"n[redacted:pii]": "x", "q": "y"}), "premise: the key was redacted");
         assert_eq!(unresolved_secret_key(&mut args, &HashMap::new()).as_deref(), Some("n[redacted:pii]"));
+        // Claude R9-003: replay.args cannot clear a masked name, so the
+        // refusal asks for the full arguments; a masked value asks for itself.
+        let message = replay_refusal_message("n[redacted:pii]");
+        assert!(message.contains("pass the full replay.args"), "{message}");
+        assert!(!message.contains("pass its value"), "{message}");
+        assert_eq!(replay_refusal_message("email"), "'email' is still masked in the recorded request; pass its value in replay.args");
     }
 }

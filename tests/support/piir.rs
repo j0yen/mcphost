@@ -214,7 +214,8 @@ impl Fixture {
             run_error: col("SELECT error_data_json FROM runs WHERE error_data_json IS NOT NULL"),
             message: col(
                 "SELECT body || char(10) || COALESCE(data_json, '') || char(10) || COALESCE(dedupe_key, '') \
-                 || char(10) || COALESCE(refused_json, '') || char(10) || COALESCE(in_reply_to, '') FROM messages",
+                 || char(10) || COALESCE(dedupe_key_digest, '') || char(10) || COALESCE(refused_json, '') \
+                 || char(10) || COALESCE(in_reply_to, '') FROM messages",
             ),
             trigger_receipt: col("SELECT output_excerpt FROM trigger_receipts"),
         }

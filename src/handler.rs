@@ -10641,9 +10641,7 @@ impl McpHostHandler {
         if let Some(key) = crate::calltrace::unresolved_secret_key(&mut merged, &secret_map) {
             return Err(AppError::Structured {
                 code: REPLAY_NEEDS_SECRET,
-                message: format!(
-                    "'{key}' is still masked in the recorded request; pass its value in replay.args"
-                ),
+                message: crate::calltrace::replay_refusal_message(&key),
                 data: json!({"key": key}),
             });
         }

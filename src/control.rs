@@ -352,12 +352,15 @@ fn parse_tool_pii(args: &Value) -> Result<Option<Vec<String>>, AppError> {
     match args.get("pii") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Array(items)) => {
+            // Ordered names plus a set for the duplicate check (Claude
+            // R9-001): one hash probe per element, not a walk over the list.
             let mut names: Vec<String> = Vec::new();
+            let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
             for item in items {
                 let name = item
                     .as_str()
                     .ok_or_else(|| AppError::InvalidArgs("pii: every element must be a string".to_string()))?;
-                if !names.iter().any(|n| n == name) {
+                if seen.insert(name) {
                     names.push(name.to_string());
                 }
             }
@@ -396,8 +399,9 @@ fn merge_pii_args(pii: Option<Vec<String>>, schema: &Value, stored: &[String]) -
         }
         None => stored.iter().filter(|n| has(n)).cloned().collect(),
     };
+    let mut held: std::collections::HashSet<String> = merged.iter().cloned().collect();
     for name in x_pii() {
-        if !merged.contains(&name) {
+        if held.insert(name.clone()) {
             merged.push(name);
         }
     }

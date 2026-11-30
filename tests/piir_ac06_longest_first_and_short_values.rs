@@ -19,7 +19,7 @@ fn piir_ac06_the_longer_value_is_replaced_first() {
     let pii = set(json!({"name": "john", "email": "john@x.io"}));
     assert_eq!(pii.redact("mail john@x.io (john)"), format!("mail {REDACTION} ({REDACTION})"));
     // The same through the call trace's redactor, which the request, the tails and the error use.
-    let redactor = Redactor::new(&HashMap::new()).with_pii(&pii);
+    let redactor = Redactor::new(&HashMap::new()).with_pii(std::sync::Arc::new(pii.clone()));
     let out = redactor.text("mail john@x.io (john)");
     assert_eq!(out, format!("mail {REDACTION} ({REDACTION})"));
     for partial in ["john", "@x.io", "x.io"] {
@@ -49,7 +49,7 @@ fn piir_ac06_a_two_character_value_stays_intact() {
     // Two characters, and a number of fewer than three digits: never needles.
     let text = "state NY zip 90 city NYC";
     assert_eq!(pii.redact(text), format!("state NY zip 90 city {REDACTION}"));
-    let redactor = Redactor::new(&HashMap::new()).with_pii(&pii);
+    let redactor = Redactor::new(&HashMap::new()).with_pii(std::sync::Arc::new(pii.clone()));
     assert_eq!(redactor.text(text), format!("state NY zip 90 city {REDACTION}"));
     // Three digits is the floor.
     assert_eq!(set(json!({"n": 123})).redact("n=123 n=12"), format!("n={REDACTION} n=12"));
