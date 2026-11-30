@@ -79,3 +79,45 @@ async fn piir_ac02_tagged_value_redacted_in_every_sink() {
     assert_eq!(refused.error_code.as_deref(), Some("replay_needs_secret"), "{refused:?}");
     assert_eq!(refused.data["key"], json!("email"), "the refusal names the argument: {refused:?}");
 }
+
+/// Counts its optional tagged `emails`; runs fine on its defaults.
+const COUNT_SOURCE: &str = "def main(args):\n    return {'n': len(args.get('emails') or [])}\n";
+
+/// Sol/Claude R7-002: a call tagging more than `MAX_PII_LEAVES` distinct
+/// values overflows its set, and its stored request keeps the `{tool, args}`
+/// shape, so a replay without the arguments still refuses with
+/// `replay_needs_secret` and the tool is not run (on the defaults of its
+/// optional argument). The known-bad control (request stored as a bare
+/// marker string) replays with empty arguments and runs the tool.
+#[tokio::test]
+async fn piir_ac02_an_overflowed_set_still_refuses_replay() {
+    if sandbox::require_user_namespaces_or_ci_skip() {
+        println!("{} (CI)", sandbox::USERNS_SKIP_MARKER);
+        return;
+    }
+    let _switch = ctrace::trace_switch().await;
+    let fx = piir::start().await;
+    let props = json!({"emails": {"type": "array", "items": {"type": "string"}}, "note": {"type": "string"}});
+    fx.publish_with_props("counter", COUNT_SOURCE, props, Some(json!(["emails"]))).await.expect("publish tagged counter");
+    let fqn = format!("{}.counter", fx.ns);
+    let _ = crate::common::poll_until_ready(&fx.client, &fqn, json!({}), std::time::Duration::from_secs(90)).await;
+
+    let emails: Vec<String> = (0..=mcphost::logsink::MAX_PII_LEAVES).map(|i| format!("person{i}@example.com")).collect();
+    let result = fx.call("counter", json!({"emails": emails, "note": "keep"})).await.expect("the call runs");
+    assert_eq!(result["n"], json!(emails.len()), "the caller's result is unchanged: {result}");
+    let call_id = result["call_id"].as_str().expect("call_id").to_string();
+    let sample = emails[emails.len() - 1].as_str();
+    assert!(fx.sinks().holding(sample).is_empty(), "no sink holds a tagged value");
+
+    let tested = || fx.query("SELECT CAST(id AS TEXT) FROM calls WHERE instr(tool_name, '__tool_test__') = 1").len();
+    let before = tested();
+    let refused = fx
+        .client
+        .tools_call("host.call_trace", json!({"call_id": call_id, "replay": {}}))
+        .await
+        .expect_err("an overflowed request cannot be replayed without its arguments");
+    assert_eq!(refused.error_code.as_deref(), Some("replay_needs_secret"), "{refused:?}");
+    assert_eq!(tested(), before, "the tool was not run by the refused replay");
+    let trace = fx.call_trace(&call_id).await.expect("host.call_trace");
+    assert!(trace["request"].is_object() && trace["request"]["args"].is_object(), "the stored request keeps its shape: {trace}");
+}

@@ -853,7 +853,11 @@ pub(crate) fn tool_publish_props(kinds: &KindRegistry) -> Value {
             "description": "Argument names that carry personal data (each must be a property of \
                 the tool's input schema; a property marked \"x-pii\": true joins the set). The \
                 host replaces their values with [redacted:pii] in every persisted log, call \
-                trace and error summary; the caller's result is unchanged. Omit to keep the \
+                trace and error summary; the caller's result is unchanged. A call whose tagged \
+                arguments hold more than 4096 distinct values (or 1 MiB of them) fails closed: \
+                every log line, trace text, error summary and message body that call persists \
+                is stored as [redacted:pii] whole, messages delivered to recipients included, \
+                and its trace cannot be replayed without the arguments. Omit to keep the \
                 stored list, [] to clear it.",
         },
     })
@@ -10605,7 +10609,17 @@ impl McpHostHandler {
         };
         let mut merged = match out["request"].get("args") {
             Some(Value::Object(m)) => m.clone(),
-            _ => Map::new(),
+            // Sol/Claude R7-002: a request stored without its arguments (a
+            // marker string, or no object at all) cannot say what to restore;
+            // replaying it would run the tool on its defaults.
+            None | Some(Value::Null) if out["request"].is_object() => Map::new(),
+            _ => {
+                return Err(AppError::Structured {
+                    code: REPLAY_NEEDS_SECRET,
+                    message: "the recorded request was redacted whole, so it cannot be replayed".into(),
+                    data: json!({"key": "args"}),
+                });
+            }
         };
         if merged.get("_truncated") == Some(&json!(true)) {
             return Err(AppError::Structured {

@@ -1423,7 +1423,7 @@ fn insert_call_trace(
         params![
             call_id,
             tenant_id,
-            sink.write_through_json_with(pii, &trace.request_json),
+            sink.write_through_request_with(pii, &trace.request_json),
             sink.write_through_with(pii, &trace.stdout_tail),
             sink.write_through_with(pii, &trace.stderr_tail),
             trace.timings_json,

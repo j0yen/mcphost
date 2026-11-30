@@ -117,6 +117,19 @@ pub fn mark_dispatch() {
 /// A parsed runner envelope came back: its output captures, its phase
 /// stamps, and (for an exception) the traceback, which is what the tool
 /// "wrote to stderr" last.
+///
+/// Documented residual (Claude R7-003, PRD-mcphost-pii-tagging-and-log-redaction-v2):
+/// the capture tails here, in [`note_process_tails`] and in
+/// [`Capture::set_output`] are cut to [`TAIL_BYTES`] before [`build_trace`]
+/// redacts them, so a tagged value straddling the cut can survive as a
+/// partial value no needle matches (receipts and the error summary redact
+/// before they cut; the http kind's log-line excerpt, the first 512 bytes of
+/// an error body, has the same residual). Keeping the uncut capture until `build_trace` would run
+/// the secret pass ([`Redactor::text`], one scan per learned secret) over up
+/// to the kind's whole capture instead of 4 KiB, and redacting personal data
+/// here, before the secret pass, would break a secret holding a tagged
+/// value. The fix is a capture that keeps a redaction-safe window; it is
+/// left for a follow-up rather than widened in this change.
 pub fn note_envelope(envelope: &Value) {
     if CAPTURE.try_with(|_| ()).is_err() {
         return;

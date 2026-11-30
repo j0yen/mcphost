@@ -11,10 +11,10 @@
 //! `piir_sinks_cover_every_write` scans the source for a write that does not.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
@@ -114,6 +114,14 @@ impl LogSink {
     pub fn write_through_json_with(self, pii: &PiiSet, text: &str) -> String {
         let _ = self;
         pii.redact_json(text)
+    }
+
+    /// [`Self::write_through_json_with`] for a stored call request: an
+    /// overflowed set keeps its `{tool, args}` shape
+    /// ([`PiiSet::redact_request_json`]), so a replay still refuses.
+    pub fn write_through_request_with(self, pii: &PiiSet, text: &str) -> String {
+        let _ = self;
+        pii.redact_request_json(text)
     }
 
     /// [`Self::write_through_with`] for a lookup key (a message's
@@ -234,6 +242,9 @@ pub struct PiiSet {
     /// The bytes of every form in `needles`.
     bytes: usize,
     overflow: bool,
+    /// The matcher over `needles`, built on the first [`Self::redact`] and
+    /// dropped whenever `needles` changes ([`Self::settle`]).
+    matcher: OnceLock<Arc<Matcher>>,
 }
 
 /// Everything but RFC 3986 unreserved characters: the form a URL component
@@ -294,8 +305,10 @@ impl PiiSet {
             self.needles = Vec::new();
             self.forms = HashSet::new();
             self.bytes = 0;
+            self.matcher = OnceLock::new();
         } else if changed {
             self.needles.sort_by_key(|(f, _)| std::cmp::Reverse(f.len()));
+            self.matcher = OnceLock::new();
         }
     }
 
@@ -360,9 +373,13 @@ impl PiiSet {
         if self.overflow {
             return if text.is_empty() { String::new() } else { REDACTION.to_string() };
         }
+        if self.needles.is_empty() || text.is_empty() {
+            return text.to_string();
+        }
+        let matcher = self.matcher.get_or_init(|| Arc::new(Matcher::new(&self.needles)));
         let mut cur = std::borrow::Cow::Borrowed(text);
         for _ in 0..MAX_REDACT_PASSES {
-            let next = scrub(&self.needles, &cur);
+            let next = scrub(matcher, &self.needles, &cur, &mut ScrubWork::default());
             if next == *cur {
                 return next;
             }
@@ -396,6 +413,35 @@ impl PiiSet {
             }
             Err(_) => self.redact(text),
         }
+    }
+
+    /// [`Self::redact_json`] for a stored call request, `{"tool", "args"}`
+    /// (Sol/Claude R7-002). An overflowed set keeps the request's shape: the
+    /// tool name and every top-level argument name, each value masked as
+    /// `***` (the tagged-argument mask of [`crate::calltrace::Redactor`]); a
+    /// truncated request keeps its `_truncated` stub, which holds no value.
+    /// A replay of it then still refuses with `replay_needs_secret` naming an
+    /// argument, instead of running the tool on its defaults. Anything else,
+    /// or a set that is not overflowed, is [`Self::redact_json`].
+    pub fn redact_request_json(&self, text: &str) -> String {
+        if !self.overflow {
+            return self.redact_json(text);
+        }
+        let Ok(Value::Object(doc)) = serde_json::from_str::<Value>(text) else {
+            return self.redact_json(text);
+        };
+        let (Some(Value::String(tool)), Some(Value::Object(args))) = (doc.get("tool"), doc.get("args")) else {
+            return self.redact_json(text);
+        };
+        let args: serde_json::Map<String, Value> = if args.get("_truncated") == Some(&Value::Bool(true)) {
+            args.iter()
+                .filter(|(k, v)| k.as_str() == "_truncated" || (k.as_str() == "bytes" && v.is_number()))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        } else {
+            args.keys().map(|k| (k.clone(), Value::String("***".to_string()))).collect()
+        };
+        serde_json::json!({"tool": tool, "args": args}).to_string()
     }
 
     /// Redacts every leaf of `v` in place; `true` when anything changed.
@@ -438,53 +484,174 @@ impl PiiSet {
     }
 }
 
+/// A multi-pattern matcher (Aho-Corasick over bytes) for a set's needle
+/// forms (Sol/Claude R7-001). One pass over a text reports, at each end
+/// position, only the longest needle ending there, so [`scrub`]'s work and
+/// memory grow with the text and the needles, never with the number of
+/// overlapping occurrences (`a` x 3..=1002 over 400k `a` is 4e8 of those).
+/// A shorter needle ending at the same position lies inside the longest one,
+/// so dropping it changes no span (see [`scrub`]). Built once per set; its
+/// states are bounded by [`MAX_PII_NEEDLE_BYTES`].
+struct Matcher {
+    /// State `s`'s children are `edges[child_start[s]..child_start[s + 1]]`,
+    /// sorted by byte.
+    child_start: Vec<u32>,
+    edges: Vec<(u8, u32)>,
+    /// The state of the longest proper suffix of a state's path.
+    fail: Vec<u32>,
+    /// 1 + the index of the longest needle that is a suffix of a state's
+    /// path (its own needle when it ends one); 0 for none.
+    longest: Vec<u32>,
+}
+
+impl fmt::Debug for Matcher {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Matcher").field("states", &self.fail.len()).finish()
+    }
+}
+
+impl Matcher {
+    fn new(needles: &[(String, String)]) -> Self {
+        // The trie, built from the needles in byte order: a new state's
+        // parent is on the previous needle's path, and each parent's
+        // children arrive in increasing byte order, so the edges need no
+        // per-state map. Ties keep the earlier index, as the span rank does.
+        let mut order: Vec<usize> = (0..needles.len()).filter(|&i| !needles[i].0.is_empty()).collect();
+        order.sort_unstable_by(|&a, &b| needles[a].0.as_bytes().cmp(needles[b].0.as_bytes()).then(a.cmp(&b)));
+        let mut created: Vec<(u32, u8)> = Vec::new();
+        let mut own: Vec<u32> = vec![0];
+        let mut path: Vec<u32> = vec![0];
+        let mut prev: &[u8] = &[];
+        for idx in order {
+            let needle = needles[idx].0.as_bytes();
+            let common = needle.iter().zip(prev).take_while(|(x, y)| x == y).count();
+            path.truncate(common + 1);
+            for &b in &needle[common..] {
+                let parent = path[path.len() - 1];
+                path.push(own.len() as u32);
+                created.push((parent, b));
+                own.push(0);
+            }
+            let state = path[path.len() - 1] as usize;
+            if own[state] == 0 {
+                own[state] = idx as u32 + 1;
+            }
+            prev = needle;
+        }
+        // State `n + 1` is the child `created[n]`; lay the edges out by parent.
+        let mut child_start = vec![0u32; own.len() + 1];
+        for &(parent, _) in &created {
+            child_start[parent as usize + 1] += 1;
+        }
+        let mut sum = 0;
+        for start in child_start.iter_mut() {
+            sum += *start;
+            *start = sum;
+        }
+        let mut cursor = child_start.clone();
+        let mut edges = vec![(0u8, 0u32); created.len()];
+        for (n, &(parent, b)) in created.iter().enumerate() {
+            let slot = &mut cursor[parent as usize];
+            edges[*slot as usize] = (b, n as u32 + 1);
+            *slot += 1;
+        }
+        drop((created, cursor));
+        let mut m = Matcher { child_start, edges, fail: vec![0; own.len()], longest: own };
+        // Breadth first, so a state's failure (shallower) is final before it.
+        let mut queue: VecDeque<u32> = m.children(0).iter().map(|&(_, c)| c).collect();
+        let mut work = 0;
+        while let Some(u) = queue.pop_front() {
+            let u = u as usize;
+            if m.longest[u] == 0 {
+                m.longest[u] = m.longest[m.fail[u] as usize];
+            }
+            for i in m.child_start[u] as usize..m.child_start[u + 1] as usize {
+                let (b, v) = m.edges[i];
+                let fail = m.step(m.fail[u] as usize, b, &mut work);
+                m.fail[v as usize] = fail as u32;
+                queue.push_back(v);
+            }
+        }
+        m
+    }
+
+    fn children(&self, s: usize) -> &[(u8, u32)] {
+        &self.edges[self.child_start[s] as usize..self.child_start[s + 1] as usize]
+    }
+
+    /// The state after reading `b` in state `s`, following failures; each
+    /// move counts one in `work` (a scan makes at most two per byte).
+    fn step(&self, mut s: usize, b: u8, work: &mut usize) -> usize {
+        loop {
+            *work += 1;
+            let kids = self.children(s);
+            if let Ok(k) = kids.binary_search_by_key(&b, |&(c, _)| c) {
+                return kids[k].1 as usize;
+            }
+            if s == 0 {
+                return 0;
+            }
+            s = self.fail[s] as usize;
+        }
+    }
+
+    /// Calls `each(end, needle index)` at every byte position of `s` where a
+    /// needle ends, with the longest needle ending there.
+    fn longest_ends(&self, s: &[u8], work: &mut usize, mut each: impl FnMut(usize, usize)) {
+        let mut state = 0;
+        for (i, &b) in s.iter().enumerate() {
+            state = self.step(state, b, work);
+            if let Some(idx) = self.longest[state].checked_sub(1) {
+                each(i + 1, idx as usize);
+            }
+        }
+    }
+}
+
+/// What one [`scrub`] did, for the bound tests: automaton moves, needle ends
+/// reported (at most one per byte), and the most spans held at once.
+#[derive(Debug, Default)]
+struct ScrubWork {
+    steps: usize,
+    ends: usize,
+    held: usize,
+}
+
 /// Replaces every `(needle, replacement)` occurrence in `s` (the tagged
-/// values of a [`PiiSet`]), working on intervals of the original text rather
-/// than on a cursor. Personal data only: the secret redaction
-/// ([`crate::calltrace::Redactor`]) keeps its own longest-first replacement,
-/// whose placeholders a stored request replays.
+/// values of a [`PiiSet`], `matcher` built over the same needles), working
+/// on intervals of the original text rather than on a cursor. Personal data
+/// only: the secret redaction ([`crate::calltrace::Redactor`]) keeps its own
+/// longest-first replacement, whose placeholders a stored request replays.
 ///
-/// 1. every occurrence of every needle, overlapping ones included;
-/// 2. every marker already in `s`: a replacement (`[redacted:pii]`, left by
+/// 1. every marker already in `s`: a replacement (`[redacted:pii]`, left by
 ///    an earlier pass) or a secret placeholder (`{{ secret.NAME }}`, left by
 ///    the secret redaction that ran first);
+/// 2. every occurrence of every needle, overlapping ones included, as the
+///    longest occurrence ending at each position (every other occurrence lies
+///    inside one of those, so it adds no span and never wins one);
 /// 3. an occurrence lying wholly inside a replacement, or wholly inside a
 ///    placeholder's fixed syntax (`{{ secret.` or ` }}`), is dropped, so
 ///    `pii` inside `[redacted:pii]` or `secret` inside `{{ secret.S }}` is
-///    never matched. A placeholder's NAME is never spared (Sol PIIR-R6-002):
+///    never matched (a shorter occurrence inside a dropped one is dropped
+///    with it). A placeholder's NAME is never spared (Sol PIIR-R6-002):
 ///    tool output can print `{{ secret.a@b.io }}` itself, and only the fixed
 ///    syntax is provably not tool data, so an occurrence in the name is kept
 ///    and takes the whole placeholder with it (step 4);
 /// 4. the kept occurrences that overlap (share at least one byte) merge into
-///    one span, which also takes in every marker one of them overlaps (a
-///    tagged `pii]alice@example.com` starting inside a marker is raw value
-///    territory end to end). Each span is replaced once, by the replacement
-///    of the longest needle in it, so no tail of a partial overlap survives.
-///    Occurrences that merely touch stay separate spans.
+///    one span as they are found, which also takes in every marker one of
+///    them overlaps (a tagged `pii]alice@example.com` starting inside a
+///    marker is raw value territory end to end). Each span is replaced once,
+///    by the replacement of the longest needle in it, so no tail of a partial
+///    overlap survives. Occurrences that merely touch stay separate spans.
 ///
 /// Markers no kept occurrence overlaps are copied unchanged. Every interval
-/// edge is a match edge, so slicing stays on char boundaries.
-fn scrub(needles: &[(String, String)], s: &str) -> String {
+/// edge is a match edge, so slicing stays on char boundaries. Work is one
+/// pass of at most two automaton moves per byte, memory the markers and the
+/// merged spans (Sol/Claude R7-001: never one entry per occurrence).
+fn scrub(matcher: &Matcher, needles: &[(String, String)], s: &str, work: &mut ScrubWork) -> String {
     if needles.is_empty() || s.is_empty() {
         return s.to_string();
     }
-    // (start, end, needle index)
-    let mut hits: Vec<(usize, usize, usize)> = Vec::new();
-    for (idx, (needle, _)) in needles.iter().enumerate() {
-        if needle.is_empty() {
-            continue;
-        }
-        let mut from = 0;
-        while let Some(off) = s[from..].find(needle.as_str()) {
-            let at = from + off;
-            hits.push((at, at + needle.len(), idx));
-            from = at + s[at..].chars().next().map_or(1, char::len_utf8);
-        }
-    }
-    if hits.is_empty() {
-        return s.to_string();
-    }
-
     let mut seen = HashSet::new();
     // `markers`: what a kept occurrence absorbs when it overlaps it (whole
     // replacements, whole placeholders). `spared`: where an occurrence lying
@@ -514,13 +681,6 @@ fn scrub(needles: &[(String, String)], s: &str) -> String {
             Some(*far)
         })
         .collect();
-    hits.retain(|&(start, end, _)| {
-        let k = spared.partition_point(|&(m, _)| m <= start);
-        k == 0 || reach[k - 1] < end
-    });
-    if hits.is_empty() {
-        return s.to_string();
-    }
 
     // The longer needle wins a span; equal lengths keep the earlier one.
     let rank = |idx: usize| (needles[idx].0.len(), std::cmp::Reverse(idx));
@@ -529,6 +689,35 @@ fn scrub(needles: &[(String, String)], s: &str) -> String {
         (x, None) => x,
         (None, y) => y,
     };
+    // Ends arrive in increasing order, so the spans overlapping a new
+    // occurrence are the last ones held (spans are disjoint, sorted).
+    let mut spans: Vec<(usize, usize, Option<usize>)> = Vec::new();
+    let (mut ends, mut held) = (0, 0);
+    matcher.longest_ends(s.as_bytes(), &mut work.steps, |end, idx| {
+        ends += 1;
+        let start = end - needles[idx].0.len();
+        let k = spared.partition_point(|&(m, _)| m <= start);
+        if k > 0 && reach[k - 1] >= end {
+            return;
+        }
+        let mut span = (start, end, Some(idx));
+        // Overlap only: a span ending where this one starts is its own.
+        while let Some(&(last_start, last_end, last_best)) = spans.last()
+            && start < last_end
+        {
+            spans.pop();
+            span.0 = span.0.min(last_start);
+            span.2 = pick(last_best, span.2);
+        }
+        spans.push(span);
+        held = held.max(spans.len());
+    });
+    work.ends += ends;
+    work.held = work.held.max(held);
+    if spans.is_empty() {
+        return s.to_string();
+    }
+
     let merge = |mut items: Vec<(usize, usize, Option<usize>)>| {
         items.sort_unstable_by_key(|&(start, end, _)| (start, end));
         let mut spans: Vec<(usize, usize, Option<usize>)> = Vec::with_capacity(items.len());
@@ -544,7 +733,6 @@ fn scrub(needles: &[(String, String)], s: &str) -> String {
         }
         spans
     };
-    let mut spans = merge(hits.into_iter().map(|(start, end, idx)| (start, end, Some(idx))).collect());
     let overlapped: Vec<(usize, usize, Option<usize>)> = markers
         .into_iter()
         .filter(|&(start, end)| {
@@ -578,12 +766,23 @@ const PLACEHOLDER_CLOSE: &str = " }}";
 /// character with no space or brace), as byte intervals.
 fn secret_placeholders(s: &str) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
+    // The first close found so far: every later opening before it closes
+    // there too, so a text of openings is one scan for the close, not one
+    // per opening (R7-001: bounded work per text). No close after one
+    // opening means none after any later one.
+    let mut close_at: Option<usize> = None;
     for (at, _) in s.match_indices(PLACEHOLDER_OPEN) {
         let name_start = at + PLACEHOLDER_OPEN.len();
-        let Some(len) = s[name_start..].find(PLACEHOLDER_CLOSE) else { continue };
-        let name = &s[name_start..name_start + len];
+        let close = match close_at {
+            Some(c) if c >= name_start => c,
+            _ => match s[name_start..].find(PLACEHOLDER_CLOSE) {
+                Some(off) => *close_at.insert(name_start + off),
+                None => break,
+            },
+        };
+        let name = &s[name_start..close];
         if !name.is_empty() && !name.contains(|c: char| c.is_whitespace() || c == '{' || c == '}') {
-            out.push((at, name_start + len + PLACEHOLDER_CLOSE.len()));
+            out.push((at, close + PLACEHOLDER_CLOSE.len()));
         }
     }
     out
@@ -957,5 +1156,294 @@ mod json_tests {
             assert_eq!(redact_pii("a@b.io"), "a@b.io");
         })
         .await;
+    }
+}
+
+#[cfg(test)]
+mod bound_tests {
+    //! Sol/Claude R7-001 and R7-002: [`scrub`]'s work and memory are bounded
+    //! by the text and the needles, its output is the replaced algorithm's,
+    //! and an overflowed set keeps a stored request's shape.
+    use super::*;
+    use serde_json::json;
+    use std::collections::HashMap;
+    use std::time::{Duration, Instant};
+
+    /// The replaced algorithm (r8), kept as the oracle and as the known-bad
+    /// control: it stores every overlapping occurrence of every needle before
+    /// merging. Returns its output and how many occurrences it stored.
+    fn scrub_reference(needles: &[(String, String)], s: &str) -> (String, usize) {
+        if needles.is_empty() || s.is_empty() {
+            return (s.to_string(), 0);
+        }
+        // (start, end, needle index)
+        let mut hits: Vec<(usize, usize, usize)> = Vec::new();
+        for (idx, (needle, _)) in needles.iter().enumerate() {
+            if needle.is_empty() {
+                continue;
+            }
+            let mut from = 0;
+            while let Some(off) = s[from..].find(needle.as_str()) {
+                let at = from + off;
+                hits.push((at, at + needle.len(), idx));
+                from = at + s[at..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+        let found_hits = hits.len();
+        if hits.is_empty() {
+            return (s.to_string(), 0);
+        }
+
+        let mut seen = HashSet::new();
+        // `markers`: what a kept occurrence absorbs when it overlaps it (whole
+        // replacements, whole placeholders). `spared`: where an occurrence lying
+        // wholly inside is dropped (whole replacements, placeholder syntax only).
+        let mut markers: Vec<(usize, usize)> = secret_placeholders(s);
+        let mut spared: Vec<(usize, usize)> = markers
+            .iter()
+            .flat_map(|&(start, end)| [(start, start + PLACEHOLDER_OPEN.len()), (end - PLACEHOLDER_CLOSE.len(), end)])
+            .collect();
+        for (_, replacement) in needles {
+            if !replacement.is_empty() && seen.insert(replacement.as_str()) {
+                let found: Vec<(usize, usize)> =
+                    s.match_indices(replacement.as_str()).map(|(at, m)| (at, at + m.len())).collect();
+                markers.extend(&found);
+                spared.extend(found);
+            }
+        }
+        markers.sort_unstable();
+        spared.sort_unstable();
+        // reach[k]: the furthest end of spared[..=k], so "some spared interval
+        // starting at or before `start` ends at or after `end`" is one binary
+        // search.
+        let reach: Vec<usize> = spared
+            .iter()
+            .scan(0, |far, &(_, end)| {
+                *far = (*far).max(end);
+                Some(*far)
+            })
+            .collect();
+        hits.retain(|&(start, end, _)| {
+            let k = spared.partition_point(|&(m, _)| m <= start);
+            k == 0 || reach[k - 1] < end
+        });
+        if hits.is_empty() {
+            return (s.to_string(), found_hits);
+        }
+
+        // The longer needle wins a span; equal lengths keep the earlier one.
+        let rank = |idx: usize| (needles[idx].0.len(), std::cmp::Reverse(idx));
+        let pick = |a: Option<usize>, b: Option<usize>| match (a, b) {
+            (Some(x), Some(y)) => Some(if rank(y) > rank(x) { y } else { x }),
+            (x, None) => x,
+            (None, y) => y,
+        };
+        let merge = |mut items: Vec<(usize, usize, Option<usize>)>| {
+            items.sort_unstable_by_key(|&(start, end, _)| (start, end));
+            let mut spans: Vec<(usize, usize, Option<usize>)> = Vec::with_capacity(items.len());
+            for (start, end, best) in items {
+                match spans.last_mut() {
+                    // Overlap only: a span starting where the last one ends is its own.
+                    Some(last) if start < last.1 => {
+                        last.1 = last.1.max(end);
+                        last.2 = pick(last.2, best);
+                    }
+                    _ => spans.push((start, end, best)),
+                }
+            }
+            spans
+        };
+        let mut spans = merge(hits.into_iter().map(|(start, end, idx)| (start, end, Some(idx))).collect());
+        let overlapped: Vec<(usize, usize, Option<usize>)> = markers
+            .into_iter()
+            .filter(|&(start, end)| {
+                let k = spans.partition_point(|&(_, span_end, _)| span_end <= start);
+                spans.get(k).is_some_and(|&(span_start, _, _)| span_start < end)
+            })
+            .map(|(start, end)| (start, end, None))
+            .collect();
+        if !overlapped.is_empty() {
+            spans.extend(overlapped);
+            spans = merge(spans);
+        }
+
+        let mut out = String::with_capacity(s.len());
+        let mut pos = 0;
+        for (start, end, best) in spans {
+            out.push_str(&s[pos..start]);
+            // Every span holds at least one needle: a marker joins only through one.
+            out.push_str(best.map_or("", |idx| needles[idx].1.as_str()));
+            pos = end;
+        }
+        out.push_str(&s[pos..]);
+        (out, found_hits)
+    }
+
+    fn scrub_once(needles: &[(String, String)], s: &str) -> (String, ScrubWork) {
+        let matcher = Matcher::new(needles);
+        let mut work = ScrubWork::default();
+        let out = scrub(&matcher, needles, s, &mut work);
+        (out, work)
+    }
+
+    /// The bound [`scrub`] keeps over `s`: at most two automaton moves, one
+    /// reported needle end and one held span per byte.
+    fn within_budget(s: &str, work: &ScrubWork) -> bool {
+        work.steps <= 2 * s.len() && work.ends <= s.len() && work.held <= s.len()
+    }
+
+    fn a_run(lengths: std::ops::RangeInclusive<usize>) -> Value {
+        json!({"t": lengths.map(|n| "a".repeat(n)).collect::<Vec<_>>()})
+    }
+
+    #[test]
+    fn overlapping_needles_over_a_long_text_scrub_in_linear_work() {
+        // The review's case: 1000 tagged leaves `a` x 3..=1002 (under both
+        // caps) and an untagged 400k `a` string, one request under 1 MiB.
+        let mut args = a_run(3..=1002);
+        let untagged = "a".repeat(400_000);
+        args["u"] = json!(untagged);
+        assert!(args.to_string().len() < 1 << 20, "fits a 1 MiB request");
+        let started = Instant::now();
+        let set = PiiSet::from_args(&["t".to_string()], &args);
+        assert!(!set.is_overflowed() && set.needles().len() == 1000, "premise: under both caps");
+        let (out, work) = scrub_once(set.needles(), &untagged);
+        assert_eq!(out, REDACTION);
+        assert!(within_budget(&untagged, &work), "{work:?}");
+        assert_eq!(set.redact(&untagged), REDACTION, "the public path, to its fixed point");
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(20), "took {elapsed:?}");
+        // The replaced algorithm stored one entry per occurrence here.
+        let stored: usize = (3..=1002).map(|n| untagged.len() - n + 1).sum();
+        assert!(stored > 390_000_000, "{stored}");
+    }
+
+    #[test]
+    fn the_replaced_algorithm_breaks_the_budget_the_matcher_keeps() {
+        // Known-bad control, scaled down so it runs: the same shape, 100
+        // needles over 20k bytes. Same output; only the work differs.
+        let set = PiiSet::from_args(&["t".to_string()], &a_run(3..=102));
+        let text = format!("x{}y", "a".repeat(20_000));
+        let (old, stored) = scrub_reference(set.needles(), &text);
+        let (new, work) = scrub_once(set.needles(), &text);
+        assert_eq!(new, old);
+        assert_eq!(new, format!("x{REDACTION}y"));
+        assert!(within_budget(&text, &work), "{work:?}");
+        assert!(stored > text.len() * 50, "the replaced algorithm stores {stored} occurrences over {} bytes", text.len());
+    }
+
+    /// A small deterministic generator (xorshift64), so the cases below are
+    /// the same on every run.
+    struct Gen(u64);
+
+    impl Gen {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % n as u64) as usize
+        }
+    }
+
+    #[test]
+    fn scrub_matches_the_replaced_algorithm_on_generated_texts() {
+        // Pieces that overlap each other, the marker and a placeholder's syntax.
+        const PIECES: [&str; 10] =
+            ["a", "b", "é", "ab", "pii]", REDACTION, "{{ secret.", " }}", "{{ secret.ab }}", "{{ secret.a@b }}"];
+        let mut g = Gen(0x9e37_79b9_7f4a_7c15);
+        let text = |g: &mut Gen| -> String { (0..g.below(14)).map(|_| PIECES[g.below(PIECES.len())]).collect() };
+        let mut changed = 0;
+        for case in 0..4000 {
+            let mut needles: Vec<(String, String)> = Vec::new();
+            for _ in 0..1 + g.below(4) {
+                let source = text(&mut g);
+                let bounds: Vec<usize> = (0..=source.len()).filter(|&i| source.is_char_boundary(i)).collect();
+                let (x, y) = (bounds[g.below(bounds.len())], bounds[g.below(bounds.len())]);
+                let needle = &source[x.min(y)..x.max(y)];
+                if !needle.is_empty() && !needles.iter().any(|(n, _)| n == needle) {
+                    needles.push((needle.to_string(), REDACTION.to_string()));
+                }
+            }
+            needles.sort_by_key(|(n, _)| std::cmp::Reverse(n.len()));
+            let s = text(&mut g);
+            let (old, _) = scrub_reference(&needles, &s);
+            let (new, work) = scrub_once(&needles, &s);
+            assert_eq!(new, old, "case {case}: needles {needles:?} over {s:?}");
+            assert!(within_budget(&s, &work), "case {case}: {work:?}");
+            changed += usize::from(new != s);
+        }
+        assert!(changed > 1000, "premise: most cases replace something ({changed})");
+    }
+
+    #[test]
+    fn a_text_of_placeholder_openings_is_one_scan() {
+        let set = PiiSet::from_args(&["v".to_string()], &json!({"v": "zzz"}));
+        let text = "{{ secret.".repeat(100_000);
+        let started = Instant::now();
+        assert!(secret_placeholders(&text).is_empty());
+        assert_eq!(set.redact(&text), text);
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(5), "took {elapsed:?}");
+    }
+
+    #[tokio::test]
+    async fn the_trace_of_the_overlapping_case_is_built_in_bounded_time() {
+        let mut args = a_run(3..=1002);
+        args["u"] = json!("a".repeat(400_000));
+        let before = args.clone();
+        scoped(async {
+            arm(&["t".to_string()], &args);
+            let started = Instant::now();
+            let trace = crate::calltrace::build_trace(&HashMap::new(), "ns.t", &args, None, None);
+            let elapsed = started.elapsed();
+            assert!(elapsed < Duration::from_secs(20), "took {elapsed:?}");
+            let request: Value = serde_json::from_str(&trace.request_json).expect("JSON");
+            assert_eq!(request, json!({"tool": "ns.t", "args": {"t": "***", "u": REDACTION}}));
+        })
+        .await;
+        assert_eq!(args, before, "the caller's arguments are untouched");
+    }
+
+    #[tokio::test]
+    async fn an_error_summary_is_redacted_before_it_is_cut() {
+        // Claude R7-003: a tagged value straddling the summary's 512-byte cut.
+        let value = "straddle-value@example.com";
+        let message = format!("{}{value} tail", "x".repeat(490));
+        let summary = scoped(async {
+            arm(&["email".to_string()], &json!({"email": value}));
+            let raw = crate::doctor::error_summary("tool_exception", &message, &Value::Null);
+            LogSink::CallErrorSummary.write_through(&raw)
+        })
+        .await;
+        assert!(summary.len() <= crate::doctor::MAX_SUMMARY_BYTES, "{}", summary.len());
+        assert!(summary.starts_with("tool_exception: xxx"), "{summary}");
+        assert!(!summary.contains("stradd"), "no partial value survives the cut: {summary}");
+    }
+
+    fn overflowed() -> PiiSet {
+        let leaves: Vec<String> = (0..=MAX_PII_LEAVES).map(|i| format!("p{i}@x.io")).collect();
+        let set = PiiSet::from_args(&["e".to_string()], &json!({"e": leaves}));
+        assert!(set.is_overflowed());
+        set
+    }
+
+    #[test]
+    fn an_overflowed_set_keeps_a_stored_requests_shape_so_replay_refuses() {
+        let over = overflowed();
+        let sink = LogSink::CallTrace;
+        let parse = |s: String| serde_json::from_str::<Value>(&s).expect("still JSON");
+        let stored = parse(sink.write_through_request_with(&over, r#"{"tool":"ns.t","args":{"e":"***","note":"p1@x.io","n":5}}"#));
+        assert_eq!(stored, json!({"tool": "ns.t", "args": {"e": "***", "n": "***", "note": "***"}}));
+        let mut replay = stored["args"].clone();
+        assert!(crate::calltrace::unresolved_secret_key(&mut replay, &HashMap::new()).is_some(), "a replay refuses");
+        // A truncated request keeps its stub, which holds no value.
+        let stub = r#"{"tool":"ns.t","args":{"_truncated":true,"bytes":90000}}"#;
+        assert_eq!(parse(sink.write_through_request_with(&over, stub)), parse(stub.to_string()));
+        // Not a request: the whole marker, as for any JSON column.
+        assert_eq!(sink.write_through_request_with(&over, "[1,2]"), json!(REDACTION).to_string());
+        // A set that is not overflowed redacts a request as any JSON column.
+        let small = PiiSet::from_args(&["e".to_string()], &json!({"e": "a@b.io"}));
+        let req = r#"{"tool":"ns.t","args":{"e":"***","q":"to a@b.io"}}"#;
+        assert_eq!(sink.write_through_request_with(&small, req), small.redact_json(req));
     }
 }
