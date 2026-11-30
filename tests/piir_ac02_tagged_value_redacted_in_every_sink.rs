@@ -122,13 +122,15 @@ async fn piir_ac02_an_overflowed_set_still_refuses_replay() {
     assert!(trace["request"].is_object() && trace["request"]["args"].is_object(), "the stored request keeps its shape: {trace}");
 }
 
-/// Claude R8-002: a tagged value equal to the stored request's own `args`
-/// key redacts that key, so the request is stored without `args`. A replay
-/// of it refuses with `replay_needs_secret` and the tool is not run. The
-/// known-bad control (a missing `args` replayed as empty arguments) runs the
-/// tool on its defaults.
+/// Claude R8-002: tagged values equal to the stored request's own `args`
+/// and `tool` keys leave those keys as they are (they are the trace's
+/// syntax, not tool data), so the stored request keeps its shape, the
+/// `host.call_trace` output still has its `request.args`, and a replay of it
+/// refuses with `replay_needs_secret` without running the tool. The
+/// known-bad control (the keys redacted as in any JSON column) stores the
+/// request without `args`.
 #[tokio::test]
-async fn piir_ac02_a_redacted_args_key_still_refuses_replay() {
+async fn piir_ac02_a_tagged_value_naming_the_args_key_still_refuses_replay() {
     if sandbox::require_user_namespaces_or_ci_skip() {
         println!("{} (CI)", sandbox::USERNS_SKIP_MARKER);
         return;
@@ -140,11 +142,12 @@ async fn piir_ac02_a_redacted_args_key_still_refuses_replay() {
     let fqn = format!("{}.counter", fx.ns);
     let _ = crate::common::poll_until_ready(&fx.client, &fqn, json!({}), std::time::Duration::from_secs(90)).await;
 
-    let result = fx.call("counter", json!({"emails": ["args"], "note": "keep"})).await.expect("the call runs");
-    assert_eq!(result["n"], json!(1), "the caller's result is unchanged: {result}");
+    let result = fx.call("counter", json!({"emails": ["args", "tool"], "note": "keep"})).await.expect("the call runs");
+    assert_eq!(result["n"], json!(2), "the caller's result is unchanged: {result}");
     let call_id = result["call_id"].as_str().expect("call_id").to_string();
     let trace = fx.call_trace(&call_id).await.expect("host.call_trace");
-    assert!(trace["request"].is_object() && trace["request"].get("args").is_none(), "premise: the args key was redacted: {trace}");
+    assert_eq!(trace["request"]["args"], json!({"emails": "***", "note": "keep"}), "the stored request keeps its shape: {trace}");
+    assert!(trace["request"]["tool"].is_string(), "{trace}");
 
     let tested = || fx.query("SELECT CAST(id AS TEXT) FROM calls WHERE instr(tool_name, '__tool_test__') = 1").len();
     let before = tested();
@@ -152,8 +155,8 @@ async fn piir_ac02_a_redacted_args_key_still_refuses_replay() {
         .client
         .tools_call("host.call_trace", json!({"call_id": call_id, "replay": {}}))
         .await
-        .expect_err("a request stored without its arguments cannot be replayed");
+        .expect_err("a tagged argument cannot be replayed");
     assert_eq!(refused.error_code.as_deref(), Some("replay_needs_secret"), "{refused:?}");
-    assert_eq!(refused.data["key"], json!("args"), "{refused:?}");
+    assert_eq!(refused.data["key"], json!("emails"), "{refused:?}");
     assert_eq!(tested(), before, "the tool was not run by the refused replay");
 }

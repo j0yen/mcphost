@@ -426,8 +426,13 @@ impl PiiSet {
     /// `***` (the tagged-argument mask of [`crate::calltrace::Redactor`]); a
     /// truncated request keeps its `_truncated` stub, which holds no value.
     /// A replay of it then still refuses with `replay_needs_secret` naming an
-    /// argument, instead of running the tool on its defaults. Anything else,
-    /// or a set that is not overflowed, is [`Self::redact_json`].
+    /// argument, instead of running the tool on its defaults. Anything else
+    /// is [`Self::redact_json`], except that a set that is not overflowed
+    /// leaves the request's own `tool` and `args` keys as they are (Claude
+    /// R8-002): they are the trace's fixed syntax, not tool data, and a
+    /// tagged value inside one (`rgs`) would store a request without its
+    /// arguments, which `host.call_trace`'s output schema rejects and which a
+    /// replay can only refuse. Every value and every other key is redacted.
     ///
     /// Documented residual (Claude R8-003): the kept argument NAMES are
     /// stored verbatim, so a tagged value used as a top-level argument name
@@ -439,7 +444,17 @@ impl PiiSet {
     /// which the published `pii` description promises.
     pub fn redact_request_json(&self, text: &str) -> String {
         if !self.overflow {
-            return self.redact_json(text);
+            if self.needles.is_empty() {
+                return text.to_string();
+            }
+            let Ok(Value::Object(mut doc)) = serde_json::from_str::<Value>(text) else {
+                return self.redact_json(text);
+            };
+            return if self.redact_entries(&mut doc, &["tool", "args"]) {
+                serde_json::to_string(&doc).unwrap_or_else(|_| self.redact(text))
+            } else {
+                text.to_string()
+            };
         }
         let Ok(Value::Object(doc)) = serde_json::from_str::<Value>(text) else {
             return self.redact_json(text);
@@ -480,21 +495,25 @@ impl PiiSet {
                 }
             }
             Value::Array(items) => items.iter_mut().fold(false, |acc, i| self.redact_value(i) | acc),
-            Value::Object(map) => {
-                let mut changed = false;
-                let entries: Vec<(String, Value)> = std::mem::take(map).into_iter().collect();
-                for (k, mut val) in entries {
-                    changed |= self.redact_value(&mut val);
-                    let nk = self.redact(&k);
-                    if nk != k {
-                        changed = true;
-                    }
-                    map.insert(nk, val);
-                }
-                changed
-            }
+            Value::Object(map) => self.redact_entries(map, &[]),
             Value::Bool(_) | Value::Null => false,
         }
+    }
+
+    /// Redacts every value of `map` and every key but those in `kept`;
+    /// `true` when anything changed.
+    fn redact_entries(&self, map: &mut serde_json::Map<String, Value>, kept: &[&str]) -> bool {
+        let mut changed = false;
+        let entries: Vec<(String, Value)> = std::mem::take(map).into_iter().collect();
+        for (k, mut val) in entries {
+            changed |= self.redact_value(&mut val);
+            let nk = if kept.contains(&k.as_str()) { k.clone() } else { self.redact(&k) };
+            if nk != k {
+                changed = true;
+            }
+            map.insert(nk, val);
+        }
+        changed
     }
 }
 
@@ -1591,5 +1610,23 @@ mod bound_tests {
         let small = PiiSet::from_args(&["e".to_string()], &json!({"e": "a@b.io"}));
         let req = r#"{"tool":"ns.t","args":{"e":"***","q":"to a@b.io"}}"#;
         assert_eq!(sink.write_through_request_with(&small, req), small.redact_json(req));
+    }
+
+    #[test]
+    fn a_request_keeps_its_own_keys_when_a_tagged_value_is_inside_one() {
+        // Claude R8-002: tagged `rgs` and `ool` would take the request's own
+        // `args` and `tool` keys; every value and every argument name is
+        // still redacted, and a replay of the stored arguments refuses.
+        let set = PiiSet::from_args(&["e".to_string()], &json!({"e": ["rgs", "ool"]}));
+        let req = r#"{"tool":"ns.tool","args":{"rgs":"rgs x","e":"***"}}"#;
+        let stored: Value = serde_json::from_str(&LogSink::CallTrace.write_through_request_with(&set, req)).expect("JSON");
+        assert_eq!(
+            stored,
+            json!({"tool": format!("ns.t{REDACTION}"), "args": {REDACTION: format!("{REDACTION} x"), "e": "***"}})
+        );
+        let as_column: Value = serde_json::from_str(&set.redact_json(req)).expect("JSON");
+        assert!(as_column.get("args").is_none(), "premise: a JSON column redacts the key: {as_column}");
+        let mut replay = stored["args"].clone();
+        assert!(crate::calltrace::unresolved_secret_key(&mut replay, &HashMap::new()).is_some(), "a replay refuses");
     }
 }
