@@ -348,12 +348,19 @@ pub fn scrub(needles: &[(String, String)], s: &str) -> String {
     let mut i = 0;
     while i < s.len() {
         let rest = &s[i..];
-        if let Some((_, done)) = order.iter().find(|(_, r)| rest.starts_with(r.as_str())) {
-            out.push_str(done);
-            i += done.len();
-            continue;
+        let needle = order.iter().find(|(n, _)| rest.starts_with(n.as_str()));
+        let done = order.iter().filter(|(_, r)| !r.is_empty() && rest.starts_with(r.as_str())).map(|(_, r)| r).max_by_key(|r| r.len());
+        // A raw needle at least as long as an already-present replacement
+        // wins: `[redacted:pii]alice@example.com` or `***abc` must not
+        // survive because their prefix looks like a replacement.
+        if let Some(done) = done {
+            if needle.map_or(true, |(n, _)| n.len() < done.len()) {
+                out.push_str(done);
+                i += done.len();
+                continue;
+            }
         }
-        match order.iter().find(|(n, _)| rest.starts_with(n.as_str())) {
+        match needle {
             Some((n, replacement)) => {
                 out.push_str(replacement);
                 i += n.len();
@@ -481,5 +488,41 @@ mod tests {
         let out = r.value(&json!({"api_key": "sk-live-1", "q": "hunter2-value", "n": 3}));
         assert_eq!(out, json!({"api_key": "***", "q": "{{ secret.S }}", "n": 3}));
         assert_eq!(r.text("saw sk-live-1 and hunter2-value"), "saw *** and {{ secret.S }}");
+    }
+
+    fn n(a: &str, b: &str) -> (String, String) {
+        (a.to_string(), b.to_string())
+    }
+
+    #[test]
+    fn a_raw_needle_longer_than_a_replacement_prefix_is_still_redacted() {
+        // A tagged value that starts with the marker, and a secret that
+        // starts with `***`, must not survive as a "replacement already there".
+        let tagged = [n("[redacted:pii]alice@example.com", "[redacted:pii]"), n("pii", "[redacted:pii]")];
+        assert_eq!(scrub(&tagged, "x [redacted:pii]alice@example.com y"), "x [redacted:pii] y");
+        let secret = [n("***abc", "***")];
+        assert_eq!(scrub(&secret, "pw=***abc!"), "pw=***!");
+        let templ = [n("{{ secret.x }}tail", "{{ secret.x }}")];
+        assert_eq!(scrub(&templ, "{{ secret.x }}tail"), "{{ secret.x }}");
+    }
+
+    #[test]
+    fn scrub_is_stable_under_a_second_pass_and_never_rematches_inside_a_replacement() {
+        let needles = [n("alice@example.com", "[redacted:pii]"), n("pii", "[redacted:pii]")];
+        let once = scrub(&needles, "mail alice@example.com, pii");
+        assert_eq!(once, "mail [redacted:pii], [redacted:pii]");
+        assert_eq!(scrub(&needles, &once), once);
+        let secret = [n("***abc", "***")];
+        let once = scrub(&secret, "***abc");
+        assert_eq!(scrub(&secret, &once), once);
+    }
+
+    #[test]
+    fn redactor_text_longest_value_containing_a_shorter_one_is_fully_covered() {
+        let mut secrets = HashMap::new();
+        secrets.insert("SHORT".to_string(), "hunter2".to_string());
+        secrets.insert("LONG".to_string(), "hunter2-extended".to_string());
+        let r = Redactor::new(&secrets);
+        assert_eq!(r.text("a hunter2-extended b hunter2 c"), "a {{ secret.LONG }} b {{ secret.SHORT }} c");
     }
 }

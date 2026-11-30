@@ -74,6 +74,11 @@ impl Sinks {
 }
 
 impl Fixture {
+    /// A fixture over a server the test started itself (a different kind registry).
+    pub fn from_parts(server: TestServer, client: McpClient, ns: String, envs: TempDataDir) -> Self {
+        Self { server, client, ns, _envs: envs }
+    }
+
     pub async fn publish(&self, name: &str, source: &str, pii: Option<Value>) -> Result<Value, RpcError> {
         let mut args = json!({
             "name": name,

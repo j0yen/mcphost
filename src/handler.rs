@@ -11603,6 +11603,14 @@ impl McpHostHandler {
         let trace_args = call_args.clone();
         let capture = crate::calltrace::enabled().then(crate::calltrace::new_capture);
         let call = tokio::time::timeout(resolved_timeout, kind.tool_run(&row.spec, call_args, &ctx));
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: the run itself can
+        // write sinks (a message sent from the tool body), so its scope is
+        // armed with the tool's tagged values BEFORE it executes, not only
+        // for the trace written afterwards. Boxed for the stack budget.
+        let call = Box::pin(crate::logsink::scoped(async {
+            crate::logsink::arm(&row.pii_args, &trace_args);
+            call.await
+        }));
         let outcome = match &dry_run {
             Some(dry_run) => {
                 let call = crate::dryrun::with_dry_run(dry_run.clone(), call);

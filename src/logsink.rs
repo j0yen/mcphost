@@ -204,6 +204,24 @@ impl PiiSet {
         }
     }
 
+    /// This set plus `other`: keys and needles joined, needles longest first.
+    pub fn union(&self, other: &PiiSet) -> PiiSet {
+        let mut keys = self.keys.clone();
+        for k in &other.keys {
+            if !keys.contains(k) {
+                keys.push(k.clone());
+            }
+        }
+        let mut needles = self.needles.clone();
+        for n in &other.needles {
+            if !needles.contains(n) {
+                needles.push(n.clone());
+            }
+        }
+        needles.sort_by_key(|(f, _)| std::cmp::Reverse(f.len()));
+        PiiSet { keys, needles }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty()
     }
@@ -302,20 +320,26 @@ tokio::task_local! {
     static ARMED: RefCell<Arc<PiiSet>>;
 }
 
-/// Runs `fut` with an empty armed set: a sink write inside it sees whatever
-/// [`arm`] stored, a write outside any scope sees none.
+/// Runs `fut` in its own scope that starts from the enclosing scope's armed
+/// set (empty outside any scope): a nested call (a chain step, a composed
+/// tool) keeps redacting its parent's tagged values, and what [`arm`] adds
+/// inside never reaches the parent, whose set is untouched when `fut` ends.
 pub async fn scoped<F: Future>(fut: F) -> F::Output {
-    ARMED.scope(RefCell::new(Arc::new(PiiSet::default())), fut).await
+    ARMED.scope(RefCell::new(current()), fut).await
 }
 
-/// Arms the current scope with the tagged values `args` holds under `names`;
-/// a no-op for an untagged tool or outside a [`scoped`] call.
+/// Arms the current scope with the tagged values `args` holds under `names`,
+/// added to what the scope already holds (a parent's values); a no-op for an
+/// untagged tool or outside a [`scoped`] call.
 pub fn arm(names: &[String], args: &Value) {
     if names.is_empty() {
         return;
     }
-    let set = Arc::new(PiiSet::from_args(names, args));
-    let _ = ARMED.try_with(|cell| *cell.borrow_mut() = set);
+    let added = PiiSet::from_args(names, args);
+    let _ = ARMED.try_with(|cell| {
+        let merged = Arc::new(cell.borrow().union(&added));
+        *cell.borrow_mut() = merged;
+    });
 }
 
 /// The current call's tagged values (empty outside a tool call).
@@ -373,5 +397,36 @@ mod json_tests {
         assert_eq!(v["list"][1], 4567);
         let untouched = r#"{"a":  1}"#;
         assert_eq!(set.redact_json(untouched), untouched);
+    }
+
+    #[tokio::test]
+    async fn a_nested_scope_inherits_the_parent_set_and_restores_it() {
+        scoped(async {
+            arm(&["email".to_string()], &json!({"email": "parent@b.io"}));
+            let inner = scoped(async {
+                // An untagged child arms nothing yet still redacts the parent's value.
+                arm(&[], &json!({}));
+                assert_eq!(redact_pii("saw parent@b.io"), "saw [redacted:pii]");
+                // A tagged child adds its own value to the parent's.
+                arm(&["phone".to_string()], &json!({"phone": "555-0101"}));
+                assert_eq!(redact_pii("parent@b.io 555-0101"), "[redacted:pii] [redacted:pii]");
+                current()
+            })
+            .await;
+            assert_eq!(inner.keys(), ["email".to_string(), "phone".to_string()]);
+            // The parent's own set is unchanged by the child and still redacts.
+            assert_eq!(current().keys(), ["email".to_string()]);
+            assert_eq!(redact_pii("parent@b.io 555-0101"), "[redacted:pii] 555-0101");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_scope_outside_any_parent_starts_empty() {
+        scoped(async {
+            assert!(current().is_empty());
+            assert_eq!(redact_pii("a@b.io"), "a@b.io");
+        })
+        .await;
     }
 }
