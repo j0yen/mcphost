@@ -854,7 +854,8 @@ pub(crate) fn tool_publish_props(kinds: &KindRegistry) -> Value {
                 the tool's input schema; a property marked \"x-pii\": true joins the set). The \
                 host replaces their values with [redacted:pii] in every persisted log, call \
                 trace and error summary; the caller's result is unchanged. A call whose tagged \
-                arguments hold more than 4096 distinct values (or 1 MiB of them) fails closed: \
+                arguments hold more than 4096 distinct values (or more than 1 MiB counting each \
+                value's raw, JSON-escaped and percent-encoded forms) fails closed: \
                 every log line, trace text, error summary and message body that call persists \
                 is stored as [redacted:pii] whole, messages delivered to recipients included, \
                 and its trace cannot be replayed without the arguments. Omit to keep the \
