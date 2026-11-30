@@ -169,7 +169,9 @@ impl Fixture {
         }
     }
 
-    /// Reads every sink from the database file.
+    /// Reads every sink from the database file: every text column a tool's
+    /// output or arguments can reach, so a no-raw-value assertion covers
+    /// the whole row.
     pub fn sinks(&self) -> Sinks {
         let conn = rusqlite::Connection::open(self.server.state.db.path()).expect("open db");
         let col = |sql: &str| -> Vec<String> {
@@ -179,11 +181,15 @@ impl Fixture {
         Sinks {
             tool_log: col("SELECT line FROM logs"),
             call_trace: col(
-                "SELECT request_json || char(10) || stdout_tail || char(10) || stderr_tail || char(10) || COALESCE(error_json, '') FROM call_traces",
+                "SELECT request_json || char(10) || stdout_tail || char(10) || stderr_tail || char(10) || COALESCE(error_json, '') \
+                 || char(10) || timings_json FROM call_traces",
             ),
             call_error_summary: col("SELECT error_summary FROM calls WHERE error_summary IS NOT NULL"),
             run_error: col("SELECT error_data_json FROM runs WHERE error_data_json IS NOT NULL"),
-            message: col("SELECT body || char(10) || COALESCE(data_json, '') FROM messages"),
+            message: col(
+                "SELECT body || char(10) || COALESCE(data_json, '') || char(10) || COALESCE(dedupe_key, '') \
+                 || char(10) || COALESCE(refused_json, '') || char(10) || COALESCE(in_reply_to, '') FROM messages",
+            ),
         }
     }
 

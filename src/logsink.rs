@@ -17,6 +17,7 @@ use std::sync::Arc;
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 /// What replaces a tagged value in a sink.
 pub const REDACTION: &str = "[redacted:pii]";
@@ -103,6 +104,20 @@ impl LogSink {
         pii.redact_json(text)
     }
 
+    /// [`Self::write_through_with`] for a lookup key (a message's
+    /// `dedupe_key`): a key holding a tagged value is stored as [`REDACTION`]
+    /// plus the SHA-256 of the raw key, so the same raw key still finds its
+    /// row and two different tagged keys never collide on one marker; any
+    /// other key is stored as given.
+    pub fn write_through_key_with(self, pii: &PiiSet, key: &str) -> String {
+        let _ = self;
+        if pii.redact(key) == key {
+            return key.to_string();
+        }
+        let digest: String = Sha256::digest(key.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        format!("{REDACTION}sha256:{digest}")
+    }
+
     /// [`Self::write_through_json_with`] with the current call's set.
     pub fn write_through_json(self, text: &str) -> String {
         self.write_through_json_with(&current(), text)
@@ -174,10 +189,10 @@ pub struct PiiSet {
 const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'_').remove(b'.').remove(b'~');
 
 impl PiiSet {
-    /// The tagged `names` present in `args`: each name's string and number
-    /// leaves (objects and arrays flattened) become needles of at least
-    /// [`MIN_PII_NEEDLE`] characters, in raw, JSON-escaped and percent-encoded
-    /// form.
+    /// The tagged `names` present in `args`: each name's string leaves of at
+    /// least [`MIN_PII_NEEDLE`] characters and number leaves of at least
+    /// [`MIN_PII_NEEDLE`] digits (objects and arrays flattened) become
+    /// needles, in raw, JSON-escaped and percent-encoded form.
     pub fn from_args(names: &[String], args: &Value) -> Self {
         let mut leaves = Vec::new();
         for name in names {
@@ -186,7 +201,7 @@ impl PiiSet {
             }
         }
         let mut forms: Vec<String> = Vec::new();
-        for leaf in leaves.into_iter().filter(|l| l.chars().count() >= MIN_PII_NEEDLE) {
+        for leaf in leaves {
             let json_escaped = serde_json::to_string(&leaf).map(|j| j[1..j.len() - 1].to_string()).unwrap_or_default();
             let encoded_component = utf8_percent_encode(&leaf, COMPONENT).to_string();
             let encoded_strict = utf8_percent_encode(&leaf, NON_ALPHANUMERIC).to_string();
@@ -303,13 +318,20 @@ impl PiiSet {
     }
 }
 
+/// The leaves of `v` long enough to be needles: a string by its characters,
+/// a number by its digits (R3: `-12` and `1.2` stay readable).
 fn flatten(v: &Value, out: &mut Vec<String>) {
     match v {
-        Value::String(s) => out.push(s.clone()),
-        Value::Number(n) => out.push(n.to_string()),
+        Value::String(s) if s.chars().count() >= MIN_PII_NEEDLE => out.push(s.clone()),
+        Value::Number(n) => {
+            let text = n.to_string();
+            if text.chars().filter(char::is_ascii_digit).count() >= MIN_PII_NEEDLE {
+                out.push(text);
+            }
+        }
         Value::Array(items) => items.iter().for_each(|i| flatten(i, out)),
         Value::Object(map) => map.values().for_each(|i| flatten(i, out)),
-        Value::Bool(_) | Value::Null => {}
+        Value::String(_) | Value::Bool(_) | Value::Null => {}
     }
 }
 
@@ -359,6 +381,30 @@ mod tests {
         assert!(forms.contains(&"a@b.io") && forms.contains(&"a%40b.io") && forms.contains(&"a%40b%2Eio"), "{forms:?}");
         assert!(!forms.iter().any(|f| f.contains("keep")));
         assert!(forms.windows(2).all(|w| w[0].len() >= w[1].len()));
+    }
+
+    #[test]
+    fn a_tagged_lookup_key_is_stored_as_a_stable_digest() {
+        let set = PiiSet::from_args(&["email".to_string()], &json!({"email": "a@b.io"}));
+        let k1 = LogSink::Message.write_through_key_with(&set, "order-a@b.io");
+        assert!(!k1.contains("a@b.io") && k1.starts_with(REDACTION), "{k1}");
+        assert_eq!(LogSink::Message.write_through_key_with(&set, "order-a@b.io"), k1, "same raw key, same stored key");
+        let other = PiiSet::from_args(&["email".to_string()], &json!({"email": "c@d.io"}));
+        assert_ne!(LogSink::Message.write_through_key_with(&other, "order-c@d.io"), k1, "different values never collide");
+        assert_eq!(LogSink::Message.write_through_key_with(&set, "plain-key"), "plain-key");
+    }
+
+    #[test]
+    fn a_number_needs_three_digits_not_three_characters() {
+        let names = ["neg", "dec", "big", "word"].map(String::from);
+        let set = PiiSet::from_args(&names, &json!({"neg": -12, "dec": 1.2, "big": 123, "word": "-12"}));
+        let forms: Vec<&str> = set.needles().iter().map(|(f, _)| f.as_str()).collect();
+        assert!(!forms.contains(&"1.2"), "{forms:?}");
+        assert!(forms.contains(&"123"), "{forms:?}");
+        // A string argument still counts characters: "-12" is a needle.
+        assert!(forms.contains(&"-12"), "{forms:?}");
+        let numbers_only = PiiSet::from_args(&names[..3], &json!({"neg": -12, "dec": 1.2, "big": 123}));
+        assert_eq!(numbers_only.redact("-12 1.2 123"), "-12 1.2 [redacted:pii]");
     }
 
     #[test]

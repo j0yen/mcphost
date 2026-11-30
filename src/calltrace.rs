@@ -322,56 +322,121 @@ impl Redactor {
         }
     }
 
-    /// Replaces every known secret or personal-data value in `s`; at each
-    /// position the longest needle wins, so a value that contains another is
-    /// fully covered and no partial value survives.
+    /// Replaces every known secret or personal-data value in `s` through
+    /// [`scrub`]: overlapping values merge into one span replaced by the
+    /// longest one's replacement, so a value that contains another is fully
+    /// covered and no partial value survives.
     pub fn text(&self, s: &str) -> String {
         scrub(&self.needles, s)
     }
 }
 
-/// One left-to-right pass replacing every `(needle, replacement)` match in
-/// `s`, longest needle first at each position. A single pass, so a needle
-/// that occurs inside a replacement (`pii` inside `[redacted:pii]`) is never
-/// matched again, and a replacement already in `s` (from an earlier writer's
-/// pass) is copied through, so the result is stable under a second pass.
+/// Replaces every `(needle, replacement)` occurrence in `s`, working on
+/// intervals of the original text rather than on a cursor:
+///
+/// 1. every occurrence of every needle, overlapping ones included;
+/// 2. every replacement marker already in `s` (`[redacted:pii]`, `***`,
+///    `{{ secret.x }}`, left by an earlier writer's pass);
+/// 3. an occurrence lying wholly inside a marker is dropped, so `pii` inside
+///    `[redacted:pii]` is never matched again and a second pass is stable;
+/// 4. the kept occurrences that overlap or touch merge into one span, which
+///    also takes in every marker one of them overlaps (`***abc` holding the
+///    secret `*abc` is raw-needle territory end to end). Each span is
+///    replaced once, by the replacement of the longest needle in it (ties:
+///    the first in `needles`), so no tail of a partial overlap survives.
+///
+/// Markers no kept occurrence overlaps are copied unchanged. Every interval
+/// edge is a match edge, so slicing stays on char boundaries.
 pub fn scrub(needles: &[(String, String)], s: &str) -> String {
     if needles.is_empty() || s.is_empty() {
         return s.to_string();
     }
-    let mut order: Vec<&(String, String)> = needles.iter().filter(|(n, _)| !n.is_empty() && s.contains(n.as_str())).collect();
-    if order.is_empty() {
-        return s.to_string();
-    }
-    order.sort_by_key(|(n, _)| std::cmp::Reverse(n.len()));
-    let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    while i < s.len() {
-        let rest = &s[i..];
-        let needle = order.iter().find(|(n, _)| rest.starts_with(n.as_str()));
-        let done = order.iter().filter(|(_, r)| !r.is_empty() && rest.starts_with(r.as_str())).map(|(_, r)| r).max_by_key(|r| r.len());
-        // A raw needle at least as long as an already-present replacement
-        // wins: `[redacted:pii]alice@example.com` or `***abc` must not
-        // survive because their prefix looks like a replacement.
-        if let Some(done) = done
-            && needle.is_none_or(|(n, _)| n.len() < done.len())
-        {
-            out.push_str(done);
-            i += done.len();
+    // (start, end, needle index)
+    let mut hits: Vec<(usize, usize, usize)> = Vec::new();
+    for (idx, (needle, _)) in needles.iter().enumerate() {
+        if needle.is_empty() {
             continue;
         }
-        match needle {
-            Some((n, replacement)) => {
-                out.push_str(replacement);
-                i += n.len();
-            }
-            None => {
-                let ch = rest.chars().next().expect("rest is not empty");
-                out.push(ch);
-                i += ch.len_utf8();
-            }
+        let mut from = 0;
+        while let Some(off) = s[from..].find(needle.as_str()) {
+            let at = from + off;
+            hits.push((at, at + needle.len(), idx));
+            from = at + s[at..].chars().next().map_or(1, char::len_utf8);
         }
     }
+    if hits.is_empty() {
+        return s.to_string();
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut markers: Vec<(usize, usize)> = Vec::new();
+    for (_, replacement) in needles {
+        if !replacement.is_empty() && seen.insert(replacement.as_str()) {
+            markers.extend(s.match_indices(replacement.as_str()).map(|(at, m)| (at, at + m.len())));
+        }
+    }
+    markers.sort_unstable();
+    // reach[k]: the furthest end of markers[..=k], so "some marker starting
+    // at or before `start` ends at or after `end`" is one binary search.
+    let reach: Vec<usize> = markers
+        .iter()
+        .scan(0, |far, &(_, end)| {
+            *far = (*far).max(end);
+            Some(*far)
+        })
+        .collect();
+    hits.retain(|&(start, end, _)| {
+        let k = markers.partition_point(|&(m, _)| m <= start);
+        k == 0 || reach[k - 1] < end
+    });
+    if hits.is_empty() {
+        return s.to_string();
+    }
+
+    // The longer needle wins a span; equal lengths keep the earlier one.
+    let rank = |idx: usize| (needles[idx].0.len(), std::cmp::Reverse(idx));
+    let pick = |a: Option<usize>, b: Option<usize>| match (a, b) {
+        (Some(x), Some(y)) => Some(if rank(y) > rank(x) { y } else { x }),
+        (x, None) => x,
+        (None, y) => y,
+    };
+    let merge = |mut items: Vec<(usize, usize, Option<usize>)>| {
+        items.sort_unstable_by_key(|&(start, end, _)| (start, end));
+        let mut spans: Vec<(usize, usize, Option<usize>)> = Vec::with_capacity(items.len());
+        for (start, end, best) in items {
+            match spans.last_mut() {
+                Some(last) if start <= last.1 => {
+                    last.1 = last.1.max(end);
+                    last.2 = pick(last.2, best);
+                }
+                _ => spans.push((start, end, best)),
+            }
+        }
+        spans
+    };
+    let mut spans = merge(hits.into_iter().map(|(start, end, idx)| (start, end, Some(idx))).collect());
+    let overlapped: Vec<(usize, usize, Option<usize>)> = markers
+        .into_iter()
+        .filter(|&(start, end)| {
+            let k = spans.partition_point(|&(_, span_end, _)| span_end <= start);
+            spans.get(k).is_some_and(|&(span_start, _, _)| span_start < end)
+        })
+        .map(|(start, end)| (start, end, None))
+        .collect();
+    if !overlapped.is_empty() {
+        spans.extend(overlapped);
+        spans = merge(spans);
+    }
+
+    let mut out = String::with_capacity(s.len());
+    let mut pos = 0;
+    for (start, end, best) in spans {
+        out.push_str(&s[pos..start]);
+        // Every span holds at least one needle: a marker joins only through one.
+        out.push_str(best.map_or("", |idx| needles[idx].1.as_str()));
+        pos = end;
+    }
+    out.push_str(&s[pos..]);
     out
 }
 
@@ -515,6 +580,68 @@ mod tests {
         let secret = [n("***abc", "***")];
         let once = scrub(&secret, "***abc");
         assert_eq!(scrub(&secret, &once), once);
+    }
+
+    #[test]
+    fn a_needle_starting_inside_a_replacement_and_running_past_it_is_redacted() {
+        // Sol PIIR-R3-001: the secret `*abc` learned under a password key,
+        // then seen right after a `***` an earlier pass left behind.
+        let mut r = Redactor::new(&HashMap::new());
+        assert_eq!(r.value(&json!({"password": "*abc"})), json!({"password": "***"}));
+        let out = r.text("pw=***abc!");
+        assert!(!out.contains("*abc"), "{out}");
+        assert_eq!(out, "pw=***!");
+    }
+
+    #[test]
+    fn a_tagged_value_starting_inside_the_pii_marker_is_redacted() {
+        // Sol PIIR-R3-001: `pii]alice@example.com` starts inside `[redacted:pii]`.
+        let tagged = [n("pii]alice@example.com", "[redacted:pii]")];
+        let out = scrub(&tagged, "to [redacted:pii]alice@example.com.");
+        assert!(!out.contains("alice"), "{out}");
+        assert_eq!(out, "to [redacted:pii].");
+    }
+
+    #[test]
+    fn partially_overlapping_needles_leave_no_tail() {
+        let two = [n("abcd", "<1>"), n("cdef", "<2>")];
+        assert_eq!(scrub(&two, "x abcdef y"), "x <1> y", "one span, equal lengths keep the first needle");
+        // Claude R3-001: the earlier, shorter needle must not leave the longer one's tail.
+        let two = [n("abc", "<short>"), n("bcde", "<long>")];
+        assert_eq!(scrub(&two, "abcde!"), "<long>!");
+        // Overlapping occurrences of one needle are one span too.
+        assert_eq!(scrub(&[n("aXa", "R")], "aXaXa"), "R");
+    }
+
+    #[test]
+    fn a_needle_inside_a_marker_is_not_rematched_and_markers_are_copied() {
+        let needles = [n("pii", "[redacted:pii]"), n("secret", "{{ secret.x }}")];
+        let s = "[redacted:pii] and {{ secret.x }} stay; pii goes";
+        assert_eq!(scrub(&needles, s), "[redacted:pii] and {{ secret.x }} stay; [redacted:pii] goes");
+    }
+
+    #[test]
+    fn scrub_handles_non_ascii_text_and_needles() {
+        let needles = [n("*ü12", "***"), n("café-ü", "[redacted:pii]")];
+        let out = scrub(&needles, "é ***ü12 — café-ü café-üé");
+        assert_eq!(out, "é *** — [redacted:pii] [redacted:pii]é");
+        assert_eq!(scrub(&needles, &out), out);
+        assert_eq!(scrub(&[n("ééé", "R")], "éééé"), "R");
+    }
+
+    #[test]
+    fn every_case_is_stable_under_a_second_pass() {
+        let cases: [(&[(String, String)], &str); 5] = [
+            (&[n("*abc", "***")], "***abc"),
+            (&[n("pii]alice@example.com", "[redacted:pii]"), n("pii", "[redacted:pii]")], "[redacted:pii]alice@example.com pii"),
+            (&[n("[redacted:pii]alice@example.com", "[redacted:pii]")], "[redacted:pii]alice@example.com"),
+            (&[n("abcd", "<1>"), n("cdef", "<2>")], "abcdef"),
+            (&[n("***abc", "***")], "***abc***abc"),
+        ];
+        for (needles, s) in cases {
+            let once = scrub(needles, s);
+            assert_eq!(scrub(needles, &once), once, "{s:?}");
+        }
     }
 
     #[test]

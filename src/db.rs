@@ -15983,7 +15983,7 @@ impl Db {
         self.with_conn(move |conn| {
             crate::txn::with_tx(conn, crate::txn::TxBehavior::Immediate, |conn| {
                 if let Some(key) = &dedupe_key
-                    && let Some(hit) = Self::dedupe_hit(conn, sender.id, key, now_ms)?
+                    && let Some(hit) = Self::dedupe_hit(conn, sender.id, key, now_ms, &pii)?
                 {
                     return Ok(hit);
                 }
@@ -16108,7 +16108,7 @@ impl Db {
         self.with_conn(move |conn| {
             crate::txn::with_tx(conn, crate::txn::TxBehavior::Immediate, |conn| {
                 if let Some(key) = &dedupe_key
-                    && let Some(hit) = Self::dedupe_hit(conn, sender.id, key, now_ms)?
+                    && let Some(hit) = Self::dedupe_hit(conn, sender.id, key, now_ms, &pii)?
                 {
                     return Ok(hit);
                 }
@@ -16201,7 +16201,11 @@ impl Db {
         sender_id: i64,
         key: &str,
         now_ms: i64,
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: the key is looked
+        // up in the form `insert_message` stored it.
+        pii: &crate::logsink::PiiSet,
     ) -> Result<Option<SendOutcome>, AppError> {
+        let key = crate::logsink::LogSink::Message.write_through_key_with(pii, key);
         // (message_id, thread_id, seq, created_unix_ms, refused_json, created_at)
         type DedupeRow = (String, String, i64, i64, Option<String>, String);
         let existing: Option<DedupeRow> = conn
@@ -16287,6 +16291,15 @@ impl Db {
         let body = crate::logsink::LogSink::Message.write_through_with(pii, body);
         let body = body.as_str();
         let data_json = &data_json.as_deref().map(|d| crate::logsink::LogSink::Message.write_through_json_with(pii, d));
+        // Every other tool-derived text column: the reply reference, the
+        // dedupe key (a stable digest, so a resend still finds this row) and
+        // the refused addresses.
+        let in_reply_to = in_reply_to.map(|r| crate::logsink::LogSink::Message.write_through_with(pii, r));
+        let dedupe_key = &dedupe_key.as_deref().map(|k| crate::logsink::LogSink::Message.write_through_key_with(pii, k));
+        let refused: Vec<(String, &'static str)> = refused
+            .iter()
+            .map(|(address, code)| (crate::logsink::LogSink::Message.write_through_with(pii, address), *code))
+            .collect();
         let seq: i64 = conn.query_row(
             "SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE thread_id = ?1",
             params![thread_id],
@@ -16299,7 +16312,7 @@ impl Db {
         let refused_json: Option<String> = if refused.is_empty() {
             None
         } else {
-            Some(serde_json::to_string(refused).map_err(|e| AppError::Internal(e.to_string()))?)
+            Some(serde_json::to_string(&refused).map_err(|e| AppError::Internal(e.to_string()))?)
         };
         conn.execute(
             "INSERT INTO messages \
