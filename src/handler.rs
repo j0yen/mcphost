@@ -10610,10 +10610,14 @@ impl McpHostHandler {
         };
         let mut merged = match out["request"].get("args") {
             Some(Value::Object(m)) => m.clone(),
+            // A call made without arguments is stored with `args: null`.
+            Some(Value::Null) if out["request"].is_object() => Map::new(),
             // Sol/Claude R7-002: a request stored without its arguments (a
             // marker string, or no object at all) cannot say what to restore;
-            // replaying it would run the tool on its defaults.
-            None | Some(Value::Null) if out["request"].is_object() => Map::new(),
+            // replaying it would run the tool on its defaults. Claude R8-002:
+            // a missing `args` key is one too: a trace always writes it, so
+            // only redaction (a tagged value such as `rgs` inside the key)
+            // removes it.
             _ => {
                 return Err(AppError::Structured {
                     code: REPLAY_NEEDS_SECRET,

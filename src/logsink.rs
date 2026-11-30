@@ -377,15 +377,20 @@ impl PiiSet {
             return text.to_string();
         }
         let matcher = self.matcher.get_or_init(|| Arc::new(Matcher::new(&self.needles)));
+        let mut work = ScrubWork::default();
         let mut cur = std::borrow::Cow::Borrowed(text);
+        let mut stable = None;
         for _ in 0..MAX_REDACT_PASSES {
-            let next = scrub(matcher, &self.needles, &cur, &mut ScrubWork::default());
+            let next = scrub(matcher, &self.needles, &cur, &mut work);
             if next == *cur {
-                return next;
+                stable = Some(next);
+                break;
             }
             cur = std::borrow::Cow::Owned(next);
         }
-        REDACTION.to_string()
+        #[cfg(test)]
+        tally(work.total());
+        stable.unwrap_or_else(|| REDACTION.to_string())
     }
 
     /// [`Self::redact`] for a serialized JSON document. Plain-text
@@ -423,6 +428,15 @@ impl PiiSet {
     /// A replay of it then still refuses with `replay_needs_secret` naming an
     /// argument, instead of running the tool on its defaults. Anything else,
     /// or a set that is not overflowed, is [`Self::redact_json`].
+    ///
+    /// Documented residual (Claude R8-003): the kept argument NAMES are
+    /// stored verbatim, so a tagged value used as a top-level argument name
+    /// survives here (a set that is not overflowed redacts such a key). It
+    /// takes a tool admitting arbitrary argument names and an overflowed set
+    /// whose own request stayed under the trace's request cut (a child's
+    /// values overflowing the scope). Storing `{"_redacted": true}` instead
+    /// would end replay with full `replay.args` for every overflowed call,
+    /// which the published `pii` description promises.
     pub fn redact_request_json(&self, text: &str) -> String {
         if !self.overflow {
             return self.redact_json(text);
@@ -502,6 +516,11 @@ struct Matcher {
     /// 1 + the index of the longest needle that is a suffix of a state's
     /// path (its own needle when it ends one); 0 for none.
     longest: Vec<u32>,
+    /// The needles' distinct non-empty replacements, found once here (Sol/
+    /// Claude R8-001): [`scrub`] looks for each in its text, and walking
+    /// every needle per text made each text cost the needle count. A
+    /// [`PiiSet`]'s needles all share [`REDACTION`].
+    replacements: Vec<String>,
 }
 
 impl fmt::Debug for Matcher {
@@ -556,10 +575,15 @@ impl Matcher {
             *slot += 1;
         }
         drop((created, cursor));
-        let mut m = Matcher { child_start, edges, fail: vec![0; own.len()], longest: own };
+        let mut seen = HashSet::new();
+        let replacements =
+            needles.iter().filter(|(_, r)| !r.is_empty() && seen.insert(r.as_str())).map(|(_, r)| r.clone()).collect();
+        let mut m = Matcher { child_start, edges, fail: vec![0; own.len()], longest: own, replacements };
         // Breadth first, so a state's failure (shallower) is final before it.
         let mut queue: VecDeque<u32> = m.children(0).iter().map(|&(_, c)| c).collect();
-        let mut work = 0;
+        // The build's own work, for the bound tests: one per needle byte laid
+        // into the trie plus the failure links' moves.
+        let mut work: usize = needles.iter().map(|(n, _)| n.len()).sum();
         while let Some(u) = queue.pop_front() {
             let u = u as usize;
             if m.longest[u] == 0 {
@@ -572,6 +596,8 @@ impl Matcher {
                 queue.push_back(v);
             }
         }
+        #[cfg(test)]
+        tally(work);
         m
     }
 
@@ -608,13 +634,82 @@ impl Matcher {
     }
 }
 
-/// What one [`scrub`] did, for the bound tests: automaton moves, needle ends
-/// reported (at most one per byte), and the most spans held at once.
+/// What one [`scrub`] did, for the bound tests: calls, automaton moves,
+/// needle ends reported (at most one per byte), marker discovery (one per
+/// replacement looked for plus the bytes each marker scan reads), and the
+/// most spans held at once.
 #[derive(Debug, Default)]
 struct ScrubWork {
+    calls: usize,
     steps: usize,
     ends: usize,
+    markers: usize,
     held: usize,
+}
+
+impl ScrubWork {
+    /// Everything counted but `held` (a peak, not work).
+    #[cfg(test)]
+    fn total(&self) -> usize {
+        self.calls + self.steps + self.ends + self.markers
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The work of every [`PiiSet::redact`] and [`Matcher::new`] on this
+    /// thread, so a bound test can measure a whole path (a trace build, a
+    /// JSON column) rather than one [`scrub`].
+    static WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn tally(work: usize) {
+    WORK.with(|w| w.set(w.get() + work));
+}
+
+/// What a kept occurrence absorbs or is dropped inside (see [`scrub`] steps
+/// 1 and 3).
+struct Marked {
+    /// Whole replacements and whole placeholders.
+    markers: Vec<(usize, usize)>,
+    /// Whole replacements and placeholder syntax only, sorted.
+    spared: Vec<(usize, usize)>,
+    /// `reach[k]`: the furthest end of `spared[..=k]`, so "some spared
+    /// interval starting at or before `start` ends at or after `end`" is one
+    /// binary search.
+    reach: Vec<usize>,
+}
+
+impl Marked {
+    /// The markers already in `s`: one placeholder scan and one scan per
+    /// distinct replacement of `matcher` (one for a [`PiiSet`]), each
+    /// counted in `work` with the bytes it reads.
+    fn find(matcher: &Matcher, s: &str, work: &mut usize) -> Self {
+        let mut markers: Vec<(usize, usize)> = secret_placeholders(s);
+        *work += s.len();
+        let mut spared: Vec<(usize, usize)> = markers
+            .iter()
+            .flat_map(|&(start, end)| [(start, start + PLACEHOLDER_OPEN.len()), (end - PLACEHOLDER_CLOSE.len(), end)])
+            .collect();
+        for replacement in &matcher.replacements {
+            *work += 1 + s.len();
+            let found: Vec<(usize, usize)> =
+                s.match_indices(replacement.as_str()).map(|(at, m)| (at, at + m.len())).collect();
+            markers.extend(&found);
+            spared.extend(found);
+        }
+        markers.sort_unstable();
+        spared.sort_unstable();
+        let reach: Vec<usize> = spared
+            .iter()
+            .scan(0, |far, &(_, end)| {
+                *far = (*far).max(end);
+                Some(*far)
+            })
+            .collect();
+        Marked { markers, spared, reach }
+    }
 }
 
 /// Replaces every `(needle, replacement)` occurrence in `s` (the tagged
@@ -625,7 +720,11 @@ struct ScrubWork {
 ///
 /// 1. every marker already in `s`: a replacement (`[redacted:pii]`, left by
 ///    an earlier pass) or a secret placeholder (`{{ secret.NAME }}`, left by
-///    the secret redaction that ran first);
+///    the secret redaction that ran first). Found at the first needle end
+///    ([`Marked::find`]), so a text no needle occurs in costs one automaton
+///    pass and nothing per needle (Sol/Claude R8-001: the trace redacts every
+///    string leaf of a call's arguments, a 1 MiB request can hold 200k of
+///    them, and a set can hold 20k needles);
 /// 2. every occurrence of every needle, overlapping ones included, as the
 ///    longest occurrence ending at each position (every other occurrence lies
 ///    inside one of those, so it adds no span and never wins one);
@@ -646,41 +745,17 @@ struct ScrubWork {
 ///
 /// Markers no kept occurrence overlaps are copied unchanged. Every interval
 /// edge is a match edge, so slicing stays on char boundaries. Work is one
-/// pass of at most two automaton moves per byte, memory the markers and the
-/// merged spans (Sol/Claude R7-001: never one entry per occurrence).
+/// pass of at most two automaton moves per byte plus, once a needle occurs,
+/// one scan per marker kind; memory the markers and the merged spans (Sol/
+/// Claude R7-001: never one entry per occurrence). Nothing here walks the
+/// needles: their distinct replacements are the matcher's.
 fn scrub(matcher: &Matcher, needles: &[(String, String)], s: &str, work: &mut ScrubWork) -> String {
+    work.calls += 1;
     if needles.is_empty() || s.is_empty() {
         return s.to_string();
     }
-    let mut seen = HashSet::new();
-    // `markers`: what a kept occurrence absorbs when it overlaps it (whole
-    // replacements, whole placeholders). `spared`: where an occurrence lying
-    // wholly inside is dropped (whole replacements, placeholder syntax only).
-    let mut markers: Vec<(usize, usize)> = secret_placeholders(s);
-    let mut spared: Vec<(usize, usize)> = markers
-        .iter()
-        .flat_map(|&(start, end)| [(start, start + PLACEHOLDER_OPEN.len()), (end - PLACEHOLDER_CLOSE.len(), end)])
-        .collect();
-    for (_, replacement) in needles {
-        if !replacement.is_empty() && seen.insert(replacement.as_str()) {
-            let found: Vec<(usize, usize)> =
-                s.match_indices(replacement.as_str()).map(|(at, m)| (at, at + m.len())).collect();
-            markers.extend(&found);
-            spared.extend(found);
-        }
-    }
-    markers.sort_unstable();
-    spared.sort_unstable();
-    // reach[k]: the furthest end of spared[..=k], so "some spared interval
-    // starting at or before `start` ends at or after `end`" is one binary
-    // search.
-    let reach: Vec<usize> = spared
-        .iter()
-        .scan(0, |far, &(_, end)| {
-            *far = (*far).max(end);
-            Some(*far)
-        })
-        .collect();
+    let mut marked: Option<Marked> = None;
+    let mut marker_work = 0;
 
     // The longer needle wins a span; equal lengths keep the earlier one.
     let rank = |idx: usize| (needles[idx].0.len(), std::cmp::Reverse(idx));
@@ -695,6 +770,7 @@ fn scrub(matcher: &Matcher, needles: &[(String, String)], s: &str, work: &mut Sc
     let (mut ends, mut held) = (0, 0);
     matcher.longest_ends(s.as_bytes(), &mut work.steps, |end, idx| {
         ends += 1;
+        let Marked { spared, reach, .. } = marked.get_or_insert_with(|| Marked::find(matcher, s, &mut marker_work));
         let start = end - needles[idx].0.len();
         let k = spared.partition_point(|&(m, _)| m <= start);
         if k > 0 && reach[k - 1] >= end {
@@ -713,10 +789,12 @@ fn scrub(matcher: &Matcher, needles: &[(String, String)], s: &str, work: &mut Sc
         held = held.max(spans.len());
     });
     work.ends += ends;
+    work.markers += marker_work;
     work.held = work.held.max(held);
-    if spans.is_empty() {
+    // No span means no needle was kept; with one, `marked` was found at its end.
+    let Some(Marked { markers, .. }) = marked.filter(|_| !spans.is_empty()) else {
         return s.to_string();
-    }
+    };
 
     let merge = |mut items: Vec<(usize, usize, Option<usize>)>| {
         items.sort_unstable_by_key(|&(start, end, _)| (start, end));
@@ -1287,9 +1365,15 @@ mod bound_tests {
     }
 
     /// The bound [`scrub`] keeps over `s`: at most two automaton moves, one
-    /// reported needle end and one held span per byte.
+    /// reported needle end and one held span per byte, and marker discovery
+    /// of one look for the one replacement plus two scans of `s` (R8-001:
+    /// nothing per needle).
     fn within_budget(s: &str, work: &ScrubWork) -> bool {
-        work.steps <= 2 * s.len() && work.ends <= s.len() && work.held <= s.len()
+        work.calls == 1
+            && work.steps <= 2 * s.len()
+            && work.ends <= s.len()
+            && work.held <= s.len()
+            && work.markers <= 2 * s.len() + 1
     }
 
     fn a_run(lengths: std::ops::RangeInclusive<usize>) -> Value {
@@ -1402,6 +1486,68 @@ mod bound_tests {
         })
         .await;
         assert_eq!(args, before, "the caller's arguments are untouched");
+    }
+
+    /// Sol/Claude R8-001: `tagged` distinct values (three forms each) and
+    /// `untagged` one-character strings, every one a leaf the trace redacts.
+    fn many_small_leaves(tagged: usize, untagged: usize) -> Value {
+        json!({"e": (0..tagged).map(|i| format!("p{i}@x.io")).collect::<Vec<_>>(), "u": vec!["a"; untagged]})
+    }
+
+    /// `f`'s result and the redaction work [`tally`]ed on this thread while it ran.
+    fn tallied<T>(f: impl FnOnce() -> T) -> (T, usize) {
+        let before = WORK.with(std::cell::Cell::get);
+        let out = f();
+        (out, WORK.with(std::cell::Cell::get) - before)
+    }
+
+    /// Builds the trace of a call over `args` (tagged `e`) and redacts the
+    /// arguments as a JSON column, each path's whole redaction work held to
+    /// a constant times the needle bytes plus the document bytes. The
+    /// replaced scrub walked every needle per text: 12288 needles x 200k
+    /// leaves, 2.4e9 steps, at the review's size.
+    async fn many_small_leaves_redact_in_work_linear_in_needles_and_document(tagged: usize, untagged: usize) {
+        let args = many_small_leaves(tagged, untagged);
+        let doc = args.to_string();
+        assert!(doc.len() < 1 << 20, "fits a 1 MiB request: {}", doc.len());
+        let started = Instant::now();
+        scoped(async {
+            arm(&["e".to_string()], &args);
+            let set = current();
+            assert!(!set.is_overflowed() && set.needles().len() == 3 * tagged, "premise: under both caps");
+            let budget = 8 * (set.bytes + doc.len());
+
+            let (trace, work) = tallied(|| crate::calltrace::build_trace(&HashMap::new(), "ns.t", &args, None, None));
+            println!("build_trace: {work} work, budget {budget}");
+            assert!(work <= budget, "build_trace: {work} work over a budget of {budget}");
+            let request: Value = serde_json::from_str(&trace.request_json).expect("JSON");
+            assert_eq!(request["args"]["_truncated"], json!(true), "{request}");
+
+            let (stored, work) = tallied(|| set.redact_json(&doc));
+            println!("redact_json: {work} work, budget {budget}");
+            assert!(work <= budget, "redact_json: {work} work over a budget of {budget}");
+            let stored: Value = serde_json::from_str(&stored).expect("JSON");
+            assert_eq!(stored["e"][tagged - 1], json!(REDACTION));
+            assert_eq!(stored["u"], args["u"], "the untagged leaves are kept");
+        })
+        .await;
+        let elapsed = started.elapsed();
+        assert!(elapsed < Duration::from_secs(60), "took {elapsed:?}");
+    }
+
+    #[tokio::test]
+    async fn many_small_leaves_at_the_review_size_redact_in_linear_work() {
+        // The review's case: 4096 tagged leaves (12288 forms) and 200000
+        // one-character untagged strings, under 1 MiB.
+        many_small_leaves_redact_in_work_linear_in_needles_and_document(MAX_PII_LEAVES, 200_000).await;
+    }
+
+    #[tokio::test]
+    async fn many_small_leaves_at_a_reduced_size_redact_in_linear_work() {
+        // The same shape scaled down, so the known-bad control (the per-text
+        // walk over every needle reinstated) runs: 1536 needles x 20000
+        // leaves breaks the budget about 30 times over.
+        many_small_leaves_redact_in_work_linear_in_needles_and_document(512, 20_000).await;
     }
 
     #[tokio::test]

@@ -433,7 +433,11 @@ pub fn attach_limits(trace: &mut crate::db::NewCallTrace, limits: Option<Value>)
 pub fn unresolved_secret_key(args: &mut Value, secrets: &HashMap<String, String>) -> Option<String> {
     fn walk(v: &mut Value, key: &str, secrets: &HashMap<String, String>) -> Option<String> {
         match v {
-            Value::Object(map) => map.iter_mut().find_map(|(k, v)| walk(v, k, secrets)),
+            // Claude R8-002: a key holding the marker lost its name to a
+            // tagged value, so the argument it named cannot be restored.
+            Value::Object(map) => map.iter_mut().find_map(|(k, v)| {
+                if k.contains(crate::logsink::REDACTION) { Some(k.clone()) } else { walk(v, k, secrets) }
+            }),
             Value::Array(items) => items.iter_mut().find_map(|i| walk(i, key, secrets)),
             Value::String(s) => {
                 for (name, value) in secrets {
@@ -543,5 +547,18 @@ mod tests {
         assert_eq!(out, "{{ secret.S }} [redacted:pii] [redacted:pii]");
         // The generated placeholder survives the sink's second pass too.
         assert_eq!(pii(json!({"email": "a@b.io"})).redact(&out), out);
+    }
+
+    #[test]
+    fn a_replay_refuses_an_argument_whose_name_was_redacted() {
+        // Claude R8-002: a tagged value (`ote`) inside an argument's name
+        // takes the name; replaying the stored key would run the tool without
+        // the argument it named.
+        let set = pii(json!({"word": "ote"}));
+        let stored = set.redact_json(r#"{"tool":"ns.t","args":{"note":"x","q":"y"}}"#);
+        let stored: Value = serde_json::from_str(&stored).expect("JSON");
+        let mut args = stored["args"].clone();
+        assert_eq!(args, json!({"n[redacted:pii]": "x", "q": "y"}), "premise: the key was redacted");
+        assert_eq!(unresolved_secret_key(&mut args, &HashMap::new()).as_deref(), Some("n[redacted:pii]"));
     }
 }
