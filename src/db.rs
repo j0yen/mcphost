@@ -1423,11 +1423,11 @@ fn insert_call_trace(
         params![
             call_id,
             tenant_id,
-            sink.write_through_with(pii, &trace.request_json),
+            sink.write_through_json_with(pii, &trace.request_json),
             sink.write_through_with(pii, &trace.stdout_tail),
             sink.write_through_with(pii, &trace.stderr_tail),
             trace.timings_json,
-            trace.error_json.as_deref().map(|e| sink.write_through_with(pii, e)),
+            trace.error_json.as_deref().map(|e| sink.write_through_json_with(pii, e)),
             created_unix
         ],
     )?;
@@ -9179,6 +9179,32 @@ impl Db {
         versions_max: i64,
         scopes: Vec<String>,
     ) -> Result<i64, AppError> {
+        self.upsert_tool_with_pii(tenant_id, name, kind, spec, versions_max, scopes, None).await
+    }
+
+    /// [`Self::upsert_tool`] that also writes `tools.pii_args_json` in the same
+    /// transaction and the same statement as the callable specification
+    /// (PRD-mcphost-pii-tagging-and-log-redaction-v2 R1): no call can see a new
+    /// spec with a stale tagged list, and a failed write rolls the whole
+    /// publish back. `None` leaves the stored list alone; `Some(empty)` clears it.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upsert_tool_with_pii(
+        &self,
+        tenant_id: i64,
+        name: String,
+        kind: String,
+        spec: Value,
+        versions_max: i64,
+        scopes: Vec<String>,
+        pii: Option<Vec<String>>,
+    ) -> Result<i64, AppError> {
+        let pii_set = pii.is_some();
+        let pii_text = match pii {
+            Some(list) if !list.is_empty() => {
+                Some(serde_json::to_string(&list).map_err(|e| AppError::Internal(format!("pii serialize: {e}")))?)
+            }
+            _ => None,
+        };
         let created_at = now_rfc3339();
         let created_unix = now_unix();
         let spec_text = serde_json::to_string(&spec)
@@ -9187,6 +9213,7 @@ impl Db {
         let scopes_text = serde_json::to_string(&scopes)
             .map_err(|e| AppError::Internal(format!("scopes serialize: {e}")))?;
         self.with_conn(move |conn| {
+          crate::txn::with_tx(conn, crate::txn::TxBehavior::Immediate, |conn| {
             let next_version: i64 = conn.query_row(
                 "SELECT COALESCE(MAX(version), 0) + 1 FROM tool_versions WHERE tenant_id = ?1 AND name = ?2",
                 params![tenant_id, name],
@@ -9208,12 +9235,13 @@ impl Db {
                 ],
             )?;
             conn.execute(
-                "INSERT INTO tools (tenant_id, name, kind, spec, created_at, current_version, scopes) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+                "INSERT INTO tools (tenant_id, name, kind, spec, created_at, current_version, scopes, pii_args_json) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
                  ON CONFLICT(tenant_id, name) DO UPDATE SET \
                  kind = excluded.kind, spec = excluded.spec, current_version = excluded.current_version, \
-                 scopes = excluded.scopes",
-                params![tenant_id, name, kind, spec_text, created_at, next_version, scopes_text],
+                 scopes = excluded.scopes, \
+                 pii_args_json = CASE WHEN ?9 THEN excluded.pii_args_json ELSE tools.pii_args_json END",
+                params![tenant_id, name, kind, spec_text, created_at, next_version, scopes_text, pii_text, pii_set],
             )?;
             // requirement 2 / AC3: oldest versions beyond `versions_max` are
             // deleted oldest-first -- the KEEP set is the newest
@@ -9228,6 +9256,7 @@ impl Db {
             )?;
             touch_tenant_tool_change(conn, tenant_id)?;
             Ok(next_version)
+          })
         })
         .await
     }
@@ -13627,7 +13656,7 @@ impl Db {
     ) -> Result<bool, AppError> {
         // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: the run's error data
         // is a sink of tool output.
-        let error_data_json = error_data_json.map(|d| crate::logsink::LogSink::RunError.write_through(&d));
+        let error_data_json = error_data_json.map(|d| crate::logsink::LogSink::RunError.write_through_json(&d));
         self.with_conn(move |conn| {
             // PRD-mcphost-delegation-bound-to-run-or-session R4: the run's
             // terminal write and its bound keys' revocation are one commit.
@@ -16257,7 +16286,7 @@ impl Db {
     ) -> Result<(String, i64), AppError> {
         let body = crate::logsink::LogSink::Message.write_through_with(pii, body);
         let body = body.as_str();
-        let data_json = &data_json.as_deref().map(|d| crate::logsink::LogSink::Message.write_through_with(pii, d));
+        let data_json = &data_json.as_deref().map(|d| crate::logsink::LogSink::Message.write_through_json_with(pii, d));
         let seq: i64 = conn.query_row(
             "SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE thread_id = ?1",
             params![thread_id],

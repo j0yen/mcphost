@@ -890,6 +890,10 @@ mod piir_ac05_sinks_cover_every_write;
 mod piir_ac06_longest_first_and_short_values;
 #[path = "piir_ac07_sink_list_no_drift.rs"]
 mod piir_ac07_sink_list_no_drift;
+#[path = "piir_ac11_publish_and_pii_args_are_one_write.rs"]
+mod piir_ac11_publish_and_pii_args_are_one_write;
+#[path = "piir_ac12_shared_spec_exposes_pii_args.rs"]
+mod piir_ac12_shared_spec_exposes_pii_args;
 #[path = "plancat_ac01_missing_state_quotas_default_from_catalog.rs"]
 mod plancat_ac01_missing_state_quotas_default_from_catalog;
 #[path = "plancat_ac02_startup_logs_defaulted_fields.rs"]

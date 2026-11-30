@@ -1273,6 +1273,12 @@ impl ProgressSink for DbProgressSink {
             }
             *last = Some(now);
         }
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: `report` runs on the
+        // call's own task, where the tagged values are visible; the spawned
+        // write below is not. `runs.progress_json` is outside the five-sink
+        // registry, so it calls the same redaction directly.
+        let pii = crate::logsink::current();
+        let msg = msg.map(|m| pii.redact(&m));
         let progress_json = json!({"pct": pct, "msg": msg}).to_string();
         let state = self.state.clone();
         let run_id = self.run_id.clone();

@@ -2575,24 +2575,25 @@ pub async fn tool_publish(
     // PRD-mcphost-tool-versions requirement 2 (AC1/AC3): every publish is a
     // new, immutable version; the oldest beyond `plan.versions_max` is
     // pruned.
+    // PRD-mcphost-pii-tagging-and-log-redaction-v2 R1: the tagged list is part
+    // of the same write as the specification. An untagged tool that was never
+    // tagged needs no write.
+    let pii_write = (pii_given || !pii.is_empty() || !stored_pii.is_empty()).then_some(pii);
     let version = state
         .db
-        .upsert_tool(
+        .upsert_tool_with_pii(
             tenant.id,
             name.clone(),
             kind_name.clone(),
             spec.clone(),
             plan.versions_max,
             scopes.clone(),
+            pii_write,
         )
         .await?;
 
     if let Some(tags) = tags {
         state.db.set_tool_tags(tenant.id, name.clone(), tags).await?;
-    }
-    // An untagged tool that was never tagged needs no write.
-    if pii_given || !pii.is_empty() || !stored_pii.is_empty() {
-        state.db.set_tool_pii_args(tenant.id, name.clone(), pii).await?;
     }
 
     // PRD-mcphost-activation-funnel requirement 2: every successful publish

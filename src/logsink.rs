@@ -94,6 +94,19 @@ impl LogSink {
         let _ = self;
         pii.redact(text)
     }
+
+    /// [`Self::write_through_with`] for text that is a serialized JSON
+    /// document: redacts at the value level so the stored column still
+    /// parses and unrelated fields survive.
+    pub fn write_through_json_with(self, pii: &PiiSet, text: &str) -> String {
+        let _ = self;
+        pii.redact_json(text)
+    }
+
+    /// [`Self::write_through_json_with`] with the current call's set.
+    pub fn write_through_json(self, text: &str) -> String {
+        self.write_through_json_with(&current(), text)
+    }
 }
 
 /// A function that writes into a sink table or column without going through
@@ -208,6 +221,68 @@ impl PiiSet {
     pub fn redact(&self, text: &str) -> String {
         crate::calltrace::scrub(&self.needles, text)
     }
+
+    /// [`Self::redact`] for a serialized JSON document. Plain-text
+    /// substitution can break the document (a tagged number `123` becomes a
+    /// bare marker), so a document that parses is redacted leaf by leaf: a
+    /// string leaf and an object key are scrubbed, a number leaf whose text
+    /// holds a needle becomes the marker string. A document that already
+    /// holds no needle is returned byte for byte; text that does not parse is
+    /// redacted as plain text.
+    pub fn redact_json(&self, text: &str) -> String {
+        if self.needles.is_empty() {
+            return text.to_string();
+        }
+        match serde_json::from_str::<Value>(text) {
+            Ok(mut doc) => {
+                if self.redact_value(&mut doc) {
+                    serde_json::to_string(&doc).unwrap_or_else(|_| self.redact(text))
+                } else {
+                    text.to_string()
+                }
+            }
+            Err(_) => self.redact(text),
+        }
+    }
+
+    /// Redacts every leaf of `v` in place; `true` when anything changed.
+    pub fn redact_value(&self, v: &mut Value) -> bool {
+        match v {
+            Value::String(s) => {
+                let r = self.redact(s);
+                let changed = r != *s;
+                if changed {
+                    *s = r;
+                }
+                changed
+            }
+            Value::Number(n) => {
+                let text = n.to_string();
+                let r = self.redact(&text);
+                if r != text {
+                    *v = Value::String(r);
+                    true
+                } else {
+                    false
+                }
+            }
+            Value::Array(items) => items.iter_mut().fold(false, |acc, i| self.redact_value(i) | acc),
+            Value::Object(map) => {
+                let mut changed = false;
+                let entries: Vec<(String, Value)> = std::mem::take(map).into_iter().collect();
+                for (k, mut val) in entries {
+                    changed |= self.redact_value(&mut val);
+                    let nk = self.redact(&k);
+                    if nk != k {
+                        changed = true;
+                    }
+                    map.insert(nk, val);
+                }
+                changed
+            }
+            Value::Bool(_) | Value::Null => false,
+        }
+    }
 }
 
 fn flatten(v: &Value, out: &mut Vec<String>) {
@@ -280,5 +355,23 @@ mod tests {
         })
         .await;
         assert_eq!(LogSink::ToolLog.write_through("x a@b.io"), "x a@b.io");
+    }
+}
+
+#[cfg(test)]
+mod json_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn json_redaction_keeps_the_document_valid_and_unrelated_fields() {
+        let set = PiiSet::from_args(&["n".to_string()], &json!({"n": 123}));
+        let out = set.redact_json(r#"{"received":123,"detail":"keep","list":[123,4567]}"#);
+        let v: Value = serde_json::from_str(&out).expect("still parses");
+        assert_eq!(v["received"], "[redacted:pii]");
+        assert_eq!(v["detail"], "keep");
+        assert_eq!(v["list"][1], 4567);
+        let untouched = r#"{"a":  1}"#;
+        assert_eq!(set.redact_json(untouched), untouched);
     }
 }

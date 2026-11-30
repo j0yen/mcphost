@@ -86,6 +86,32 @@ impl Fixture {
         self.client.tools_call("host.tool_publish", args).await.map(|v| extract_structured(&v))
     }
 
+    /// [`Self::publish`] with an explicit `args_schema` `properties` object.
+    pub async fn publish_with_props(&self, name: &str, source: &str, props: Value, pii: Option<Value>) -> Result<Value, RpcError> {
+        let mut args = json!({
+            "name": name,
+            "kind": "python",
+            "spec": {"source": source, "args_schema": {"type": "object", "properties": props}},
+        });
+        if let Some(pii) = pii {
+            args["pii"] = pii;
+        }
+        self.client.tools_call("host.tool_publish", args).await.map(|v| extract_structured(&v))
+    }
+
+    /// The first column of every row `sql` returns, as text, straight from the database file.
+    pub fn query(&self, sql: &str) -> Vec<String> {
+        let conn = rusqlite::Connection::open(self.server.state.db.path()).expect("open db");
+        let mut stmt = conn.prepare(sql).unwrap_or_else(|e| panic!("{sql}: {e}"));
+        stmt.query_map([], |r| r.get::<_, Option<String>>(0))
+            .expect("query")
+            .collect::<Result<Vec<_>, _>>()
+            .expect("rows")
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
     /// Publishes an http tool POSTing its arguments to `url`, with `email` in its schema.
     pub async fn publish_http(&self, name: &str, url: &str, pii: Option<Value>) -> Result<Value, RpcError> {
         let mut args = json!({

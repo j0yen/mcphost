@@ -10348,7 +10348,7 @@ impl McpHostHandler {
         if args.get("_pubvis_gate").and_then(Value::as_bool) == Some(true) {
             return result;
         }
-        self.finish_test_call(tenant, &local_name, &trace_args, &secret_map, capture.as_ref(), duration_ms, error_info, result)
+        self.finish_test_call(tenant, &local_name, &trace_args, &row.pii_args, &secret_map, capture.as_ref(), duration_ms, error_info, result)
             .await
     }
 
@@ -10357,6 +10357,30 @@ impl McpHostHandler {
     /// the result as `call_id`. A failure to write never changes the result.
     #[allow(clippy::too_many_arguments)]
     async fn finish_test_call(
+        &self,
+        tenant: &Tenant,
+        tool: &str,
+        args: &Value,
+        pii_args: &[String],
+        secret_map: &HashMap<String, String>,
+        capture: Option<&crate::calltrace::SharedCapture>,
+        duration_ms: i64,
+        error_info: Option<Value>,
+        result: Result<Value, AppError>,
+    ) -> Result<Value, AppError> {
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: a test or debug run
+        // writes a call trace too, so it arms its own scope with the tool's
+        // tagged values (boxed for the same stack-budget reason as
+        // `call_published_tool`).
+        crate::logsink::scoped(Box::pin(async {
+            crate::logsink::arm(pii_args, args);
+            self.finish_test_call_armed(tenant, tool, args, secret_map, capture, duration_ms, error_info, result).await
+        }))
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn finish_test_call_armed(
         &self,
         tenant: &Tenant,
         tool: &str,
@@ -11630,7 +11654,7 @@ impl McpHostHandler {
             Ok(Err(kind_err)) => Err(AppError::from(kind_err)),
             Err(_elapsed) => Err(AppError::CallTimeout(resolved_timeout.as_secs())),
         };
-        self.finish_test_call(tenant, &local_name, &trace_args, &secret_map, capture.as_ref(), duration_ms, error_info, result)
+        self.finish_test_call(tenant, &local_name, &trace_args, &row.pii_args, &secret_map, capture.as_ref(), duration_ms, error_info, result)
             .await
     }
 
@@ -12384,6 +12408,9 @@ impl McpHostHandler {
             "kind": row.kind,
             "spec": spec,
             "exposed_at": row.spec_exposed_unix.map(crate::state::rfc3339_from_unix),
+            // PRD-mcphost-pii-tagging-and-log-redaction-v2 R6: an empty array
+            // for an untagged tool.
+            "pii_args": row.pii_args,
         }))
     }
 }
