@@ -5,7 +5,7 @@
 
 #![allow(dead_code)]
 
-use crate::common::{McpClient, RpcError, TempDataDir, TestServer, extract_structured, http_kind_registry, poll_until_ready, python_kind_registry, signup};
+use crate::common::{McpClient, RpcError, TempDataDir, TestServer, chain_and_python_kind_registry, extract_structured, http_kind_registry, poll_until_ready, python_kind_registry, signup};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,16 @@ pub async fn start() -> Fixture {
     let envs = TempDataDir::new();
     let server = TestServer::start_with_kinds(python_kind_registry(&envs.0)).await;
     let (ns, key) = signup(&server.base_url, "piir tenant").await;
+    let client = McpClient::with_bearer(&server.base_url, &key);
+    Fixture { server, client, ns, _envs: envs }
+}
+
+/// [`start`] with the chain kind registered next to python: a published chain
+/// can then call a published python tool as a step (a nested published call).
+pub async fn start_chain() -> Fixture {
+    let envs = TempDataDir::new();
+    let server = TestServer::start_with_kinds(chain_and_python_kind_registry(&envs.0)).await;
+    let (ns, key) = signup(&server.base_url, "piir chain tenant").await;
     let client = McpClient::with_bearer(&server.base_url, &key);
     Fixture { server, client, ns, _envs: envs }
 }
@@ -115,6 +125,29 @@ impl Fixture {
             .into_iter()
             .flatten()
             .collect()
+    }
+
+    /// Publishes a chain `name` that reaches the published tool `child` as a
+    /// NESTED published call: its first step (an `echo` tool, `probe`) only
+    /// declares the chain's `email` input (so the parent can be tagged on it);
+    /// its second is the allowlisted `host.tool_call` verb, which dispatches
+    /// `child` through the handler with the chain's whole input as arguments.
+    pub async fn publish_chain(&self, name: &str, child: &str, pii: Option<Value>) -> Result<Value, RpcError> {
+        self.client
+            .tools_call("host.tool_publish", json!({"name": "probe", "kind": "echo", "spec": {"schema": {"type": "object"}}}))
+            .await?;
+        let mut args = json!({
+            "name": name,
+            "kind": "chain",
+            "spec": {"steps": [
+                {"tool": "probe", "args": {"email": "$.input.email"}},
+                {"tool": "host.tool_call", "args": {"name": child, "args": "$.input"}},
+            ]},
+        });
+        if let Some(pii) = pii {
+            args["pii"] = pii;
+        }
+        self.client.tools_call("host.tool_publish", args).await.map(|v| extract_structured(&v))
     }
 
     /// Publishes an http tool POSTing its arguments to `url`, with `email` in its schema.

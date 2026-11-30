@@ -185,6 +185,8 @@ mod piir_ac10_json_sinks_stay_valid_under_a_numeric_tag;
 mod piir_ac13_progress_message_redacted;
 #[path = "piir_ac14_tool_run_message_and_nested_call_redacted.rs"]
 mod piir_ac14_tool_run_message_and_nested_call_redacted;
+#[path = "piir_ac16_nested_published_call_redacted.rs"]
+mod piir_ac16_nested_published_call_redacted;
 #[path = "plainenv_ac01_env_reaches_process.rs"]
 mod plainenv_ac01_env_reaches_process;
 #[path = "plainenv_ac02_invalid_names_refused.rs"]
