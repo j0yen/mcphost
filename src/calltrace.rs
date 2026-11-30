@@ -353,12 +353,12 @@ pub fn scrub(needles: &[(String, String)], s: &str) -> String {
         // A raw needle at least as long as an already-present replacement
         // wins: `[redacted:pii]alice@example.com` or `***abc` must not
         // survive because their prefix looks like a replacement.
-        if let Some(done) = done {
-            if needle.map_or(true, |(n, _)| n.len() < done.len()) {
-                out.push_str(done);
-                i += done.len();
-                continue;
-            }
+        if let Some(done) = done
+            && needle.is_none_or(|(n, _)| n.len() < done.len())
+        {
+            out.push_str(done);
+            i += done.len();
+            continue;
         }
         match needle {
             Some((n, replacement)) => {
