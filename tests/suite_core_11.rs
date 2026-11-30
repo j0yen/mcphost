@@ -11,6 +11,8 @@ mod common;
 mod busyaudit;
 #[path = "support/ctrace.rs"]
 mod ctrace;
+#[path = "support/execw.rs"]
+mod execw;
 #[path = "support/fake_as.rs"]
 mod fake_as;
 #[path = "support/mrefu.rs"]
@@ -766,6 +768,28 @@ mod orgmb_ac01_owner_removes_member;
 mod orgmb_ac02_concurrent_create_one_winner;
 #[path = "orgmb_ac03_llms_txt_and_quickstart_name_org_verbs.rs"]
 mod orgmb_ac03_llms_txt_and_quickstart_name_org_verbs;
+#[path = "orgs_ac01_org_tool_runs_under_owner_caller_recorded.rs"]
+mod orgs_ac01_org_tool_runs_under_owner_caller_recorded;
+#[path = "orgs_ac03_member_tools_list_holds_org_names.rs"]
+mod orgs_ac03_member_tools_list_holds_org_names;
+#[path = "orgs_ac04_share_as_org_outside_any_org_needs_an_org.rs"]
+mod orgs_ac04_share_as_org_outside_any_org_needs_an_org;
+#[path = "orgs_ac05_removed_member_loses_org_tools_at_once.rs"]
+mod orgs_ac05_removed_member_loses_org_tools_at_once;
+#[path = "orgs_ac06_org_share_counts_against_shared_tools_max.rs"]
+mod orgs_ac06_org_share_counts_against_shared_tools_max;
+#[path = "orgs_ac07_org_tool_name_taken.rs"]
+mod orgs_ac07_org_tool_name_taken;
+#[path = "orgx_ac01_one_bundle_holds_every_members_own_archive.rs"]
+mod orgx_ac01_one_bundle_holds_every_members_own_archive;
+#[path = "orgx_ac03_member_gets_not_owner_and_nothing_is_written.rs"]
+mod orgx_ac03_member_gets_not_owner_and_nothing_is_written;
+#[path = "orgx_ac04_offboard_needs_the_org_name_and_darkens_every_key.rs"]
+mod orgx_ac04_offboard_needs_the_org_name_and_darkens_every_key;
+#[path = "orgx_ac06_exported_tools_republish_to_the_same_hashes.rs"]
+mod orgx_ac06_exported_tools_republish_to_the_same_hashes;
+#[path = "orgx_ac07_duplicate_org_export_answers_like_host_export.rs"]
+mod orgx_ac07_duplicate_org_export_answers_like_host_export;
 #[path = "oschv_ac01_opaque_pointers_resolve.rs"]
 mod oschv_ac01_opaque_pointers_resolve;
 #[path = "oschv_ac02_chain_step_array_result_validates.rs"]
@@ -1004,35 +1028,3 @@ mod pysdk_ac05_contract_skew_warns_once_or_raises;
 mod pysdk_ac06_result_shape_error_and_extra_fields;
 #[path = "pysdk_ac07_ci_diff_fails_on_stale_sdk.rs"]
 mod pysdk_ac07_ci_diff_fails_on_stale_sdk;
-#[path = "qdiag_ac01_column_typo_fuzzy_covered_hint.rs"]
-mod qdiag_ac01_column_typo_fuzzy_covered_hint;
-#[path = "qdiag_ac02_table_typo_fuzzy_covered_hint.rs"]
-mod qdiag_ac02_table_typo_fuzzy_covered_hint;
-#[path = "qdiag_ac03_zero_row_value_absent_hint_and_latency.rs"]
-mod qdiag_ac03_zero_row_value_absent_hint_and_latency;
-#[path = "qdiag_ac04_successful_nonempty_diagnosis_and_hint_null.rs"]
-mod qdiag_ac04_successful_nonempty_diagnosis_and_hint_null;
-#[path = "qdiag_ac05_query_diagnose_tool_tenant_scoped.rs"]
-mod qdiag_ac05_query_diagnose_tool_tenant_scoped;
-#[path = "qdiag_ac06_query_stats_counts_and_percentiles.rs"]
-mod qdiag_ac06_query_stats_counts_and_percentiles;
-#[path = "qdiag_ac07_description_annotation_offers_candidate.rs"]
-mod qdiag_ac07_description_annotation_offers_candidate;
-#[path = "qdiag_ac08_footprint_columns_est_tokens.rs"]
-mod qdiag_ac08_footprint_columns_est_tokens;
-#[path = "qdiag_ac11_ten_concurrent_refused_queries_all_hinted.rs"]
-mod qdiag_ac11_ten_concurrent_refused_queries_all_hinted;
-#[path = "qsbc_ac01_detection_keys_on_known_names.rs"]
-mod qsbc_ac01_detection_keys_on_known_names;
-#[path = "qsbc_ac02_quickstart_client_cursor.rs"]
-mod qsbc_ac02_quickstart_client_cursor;
-#[path = "qsbc_ac03_quickstart_client_user_agent.rs"]
-mod qsbc_ac03_quickstart_client_user_agent;
-#[path = "qsbc_ac04_quickstart_client_unknown.rs"]
-mod qsbc_ac04_quickstart_client_unknown;
-#[path = "qsbc_ac05_quickstart_client_chatgpt.rs"]
-mod qsbc_ac05_quickstart_client_chatgpt;
-#[path = "qsbc_ac06_connect_go_json_matches_quickstart.rs"]
-mod qsbc_ac06_connect_go_json_matches_quickstart;
-#[path = "qsbc_ac07_quickstart_writes_client_name.rs"]
-mod qsbc_ac07_quickstart_writes_client_name;

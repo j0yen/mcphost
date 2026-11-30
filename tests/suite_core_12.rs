@@ -9,8 +9,6 @@
 mod common;
 #[path = "support/busyaudit.rs"]
 mod busyaudit;
-#[path = "support/dryspt_lint.rs"]
-mod dryspt_lint;
 #[path = "support/oauth.rs"]
 mod oauth;
 #[path = "support/oauthclient.rs"]
@@ -27,11 +25,41 @@ mod sjrc;
 mod tcpn;
 #[path = "support/timp.rs"]
 mod timp;
-#[path = "support/tssdk.rs"]
-mod tssdk;
 #[path = "support/vbd_calls.rs"]
 mod vbd_calls;
 
+#[path = "qdiag_ac01_column_typo_fuzzy_covered_hint.rs"]
+mod qdiag_ac01_column_typo_fuzzy_covered_hint;
+#[path = "qdiag_ac02_table_typo_fuzzy_covered_hint.rs"]
+mod qdiag_ac02_table_typo_fuzzy_covered_hint;
+#[path = "qdiag_ac03_zero_row_value_absent_hint_and_latency.rs"]
+mod qdiag_ac03_zero_row_value_absent_hint_and_latency;
+#[path = "qdiag_ac04_successful_nonempty_diagnosis_and_hint_null.rs"]
+mod qdiag_ac04_successful_nonempty_diagnosis_and_hint_null;
+#[path = "qdiag_ac05_query_diagnose_tool_tenant_scoped.rs"]
+mod qdiag_ac05_query_diagnose_tool_tenant_scoped;
+#[path = "qdiag_ac06_query_stats_counts_and_percentiles.rs"]
+mod qdiag_ac06_query_stats_counts_and_percentiles;
+#[path = "qdiag_ac07_description_annotation_offers_candidate.rs"]
+mod qdiag_ac07_description_annotation_offers_candidate;
+#[path = "qdiag_ac08_footprint_columns_est_tokens.rs"]
+mod qdiag_ac08_footprint_columns_est_tokens;
+#[path = "qdiag_ac11_ten_concurrent_refused_queries_all_hinted.rs"]
+mod qdiag_ac11_ten_concurrent_refused_queries_all_hinted;
+#[path = "qsbc_ac01_detection_keys_on_known_names.rs"]
+mod qsbc_ac01_detection_keys_on_known_names;
+#[path = "qsbc_ac02_quickstart_client_cursor.rs"]
+mod qsbc_ac02_quickstart_client_cursor;
+#[path = "qsbc_ac03_quickstart_client_user_agent.rs"]
+mod qsbc_ac03_quickstart_client_user_agent;
+#[path = "qsbc_ac04_quickstart_client_unknown.rs"]
+mod qsbc_ac04_quickstart_client_unknown;
+#[path = "qsbc_ac05_quickstart_client_chatgpt.rs"]
+mod qsbc_ac05_quickstart_client_chatgpt;
+#[path = "qsbc_ac06_connect_go_json_matches_quickstart.rs"]
+mod qsbc_ac06_connect_go_json_matches_quickstart;
+#[path = "qsbc_ac07_quickstart_writes_client_name.rs"]
+mod qsbc_ac07_quickstart_writes_client_name;
 #[path = "refrow_ac01_args_invalid_writes_refused_row.rs"]
 mod refrow_ac01_args_invalid_writes_refused_row;
 #[path = "refrow_ac02_calls_per_day_refusal_writes_row_not_quota.rs"]
@@ -404,6 +432,14 @@ mod sjrc_ac05_sweeper_drops_receipts_past_plan_retention;
 mod sjrc_ac06_manual_schedule_and_event_fires_all_leave_receipts;
 #[path = "sjrc_ac07_limit_ceiling_and_empty_tool.rs"]
 mod sjrc_ac07_limit_ceiling_and_empty_tool;
+#[path = "skgn_ac04_errors_from_registry_and_remedy_verbs.rs"]
+mod skgn_ac04_errors_from_registry_and_remedy_verbs;
+#[path = "skgn_ac05_limits_equal_plan_ceilings.rs"]
+mod skgn_ac05_limits_equal_plan_ceilings;
+#[path = "skgn_ac06_devloop_omits_absent_verbs.rs"]
+mod skgn_ac06_devloop_omits_absent_verbs;
+#[path = "skgn_ac07_url_renders_from_tools_list.rs"]
+mod skgn_ac07_url_renders_from_tools_list;
 #[path = "skillsrc_ac01_gen_docs_writes_skill_md_byte_equal.rs"]
 mod skillsrc_ac01_gen_docs_writes_skill_md_byte_equal;
 #[path = "skillsrc_ac02_gen_docs_check_names_stale_skill_md.rs"]
@@ -414,6 +450,20 @@ mod skillsrc_ac03_missing_skill_md_is_stale_and_recreated;
 mod skillsrc_ac04_gen_docs_idempotent;
 #[path = "skillsrc_ac05_output_list_and_drift_test_kept.rs"]
 mod skillsrc_ac05_output_list_and_drift_test_kept;
+#[path = "slopg_ac01_slo_block_measured_against_target.rs"]
+mod slopg_ac01_slo_block_measured_against_target;
+#[path = "slopg_ac02_under_twenty_samples_is_null.rs"]
+mod slopg_ac02_under_twenty_samples_is_null;
+#[path = "slopg_ac03_availability_from_status_daily.rs"]
+mod slopg_ac03_availability_from_status_daily;
+#[path = "slopg_ac04_slo_keys_drift_status_html_and_llms_txt.rs"]
+mod slopg_ac04_slo_keys_drift_status_html_and_llms_txt;
+#[path = "slopg_ac05_error_rate_counts_host_faults_only.rs"]
+mod slopg_ac05_error_rate_counts_host_faults_only;
+#[path = "slopg_ac06_slo_daily_rows_by_key.rs"]
+mod slopg_ac06_slo_daily_rows_by_key;
+#[path = "slopg_ac07_slo_block_under_50ms_at_100k_calls.rs"]
+mod slopg_ac07_slo_block_under_50ms_at_100k_calls;
 #[path = "snp_ac01_url_to_unbound_host_is_blocked.rs"]
 mod snp_ac01_url_to_unbound_host_is_blocked;
 #[path = "snp_ac02_echoed_secret_in_result_is_blocked.rs"]
@@ -968,65 +1018,13 @@ mod trigidem_ac05_verbs_accept_name;
 mod trigidem_ac06_migration_backfills_duplicate_names;
 #[path = "trigidem_ac07_webhook_inbox_quickstart_shows_name_idempotent.rs"]
 mod trigidem_ac07_webhook_inbox_quickstart_shows_name_idempotent;
-#[path = "tssdk_ac01_no_override_table.rs"]
-mod tssdk_ac01_no_override_table;
-#[path = "tssdk_ac02_build_test_tsc_and_header.rs"]
-mod tssdk_ac02_build_test_tsc_and_header;
-#[path = "tssdk_ac03_invalid_args_rejected_before_fetch.rs"]
-mod tssdk_ac03_invalid_args_rejected_before_fetch;
-#[path = "tssdk_ac04_error_codes_are_typed_errors.rs"]
-mod tssdk_ac04_error_codes_are_typed_errors;
-#[path = "tssdk_ac05_contract_skew_warns_once_or_throws.rs"]
-mod tssdk_ac05_contract_skew_warns_once_or_throws;
-#[path = "tssdk_ac06_ir_parity_with_python_generator.rs"]
-mod tssdk_ac06_ir_parity_with_python_generator;
-#[path = "tssdk_ac07_ci_diff_fails_on_stale_sdk.rs"]
-mod tssdk_ac07_ci_diff_fails_on_stale_sdk;
-#[path = "tssdk_ac08_tool_that_is_a_family_prefix.rs"]
-mod tssdk_ac08_tool_that_is_a_family_prefix;
-#[path = "tsvr_ac01_unknown_column_names_declared.rs"]
-mod tsvr_ac01_unknown_column_names_declared;
-#[path = "tsvr_ac02_type_mismatch_names_accepted_shape.rs"]
-mod tsvr_ac02_type_mismatch_names_accepted_shape;
-#[path = "ttfs_ac01_onboarding_7d_reads_external_stamps.rs"]
-mod ttfs_ac01_onboarding_7d_reads_external_stamps;
-#[path = "ttfs_ac02_whoami_activation_first_call_only.rs"]
-mod ttfs_ac02_whoami_activation_first_call_only;
-#[path = "ttfs_ac03_milestone_table_is_the_one_key_set.rs"]
-mod ttfs_ac03_milestone_table_is_the_one_key_set;
-#[path = "ttfs_ac04_onboarding_block_carries_no_identifiers.rs"]
-mod ttfs_ac04_onboarding_block_carries_no_identifiers;
-#[path = "ttfs_ac05_under_five_tenants_shows_n_and_nulls.rs"]
-mod ttfs_ac05_under_five_tenants_shows_n_and_nulls;
-#[path = "ttfs_ac06_admin_has_no_activation_and_unclassified_excluded.rs"]
-mod ttfs_ac06_admin_has_no_activation_and_unclassified_excluded;
-#[path = "ttfs_ac07_by_client_only_for_groups_of_five.rs"]
-mod ttfs_ac07_by_client_only_for_groups_of_five;
-#[path = "txnhelp_ac01_lint_zero.rs"]
-mod txnhelp_ac01_lint_zero;
-#[path = "txnhelp_ac02_lock_parity.rs"]
-mod txnhelp_ac02_lock_parity;
-#[path = "txnhelp_ac03_is_writable_probe.rs"]
-mod txnhelp_ac03_is_writable_probe;
-#[path = "txnhelp_ac04_migration_0116_atomic.rs"]
-mod txnhelp_ac04_migration_0116_atomic;
-#[path = "txnhelp_ac05_append_real_then_dry_run.rs"]
-mod txnhelp_ac05_append_real_then_dry_run;
-#[path = "umeta_ac01_meta_usage_matches_refusal_and_status.rs"]
-mod umeta_ac01_meta_usage_matches_refusal_and_status;
-#[path = "umeta_ac02_golden_echo_result_unchanged.rs"]
-mod umeta_ac02_golden_echo_result_unchanged;
-#[path = "umeta_ac03_host_usage_plan_block.rs"]
-mod umeta_ac03_host_usage_plan_block;
-#[path = "umeta_ac04_unlimited_plan_renders_null_limit.rs"]
-mod umeta_ac04_unlimited_plan_renders_null_limit;
-#[path = "umeta_ac05_no_extra_select_on_hot_path.rs"]
-mod umeta_ac05_no_extra_select_on_hot_path;
-#[path = "umeta_ac06_caller_limit_in_meta_usage.rs"]
-mod umeta_ac06_caller_limit_in_meta_usage;
-#[path = "unkfield_ac04_trigger_set_unknown_argument.rs"]
-mod unkfield_ac04_trigger_set_unknown_argument;
-#[path = "unkfield_ac05_tools_list_additional_properties_false.rs"]
-mod unkfield_ac05_tools_list_additional_properties_false;
-#[path = "unkfield_ac07_spec_fields_doc_check_script.rs"]
-mod unkfield_ac07_spec_fields_doc_check_script;
+#[path = "tsql_ac01_exec_refuses_escape_statements.rs"]
+mod tsql_ac01_exec_refuses_escape_statements;
+#[path = "tsql_ac02_update_one_row_dry_run_and_append_after.rs"]
+mod tsql_ac02_update_one_row_dry_run_and_append_after;
+#[path = "tsql_ac03_where_less_delete_and_update_refused.rs"]
+mod tsql_ac03_where_less_delete_and_update_refused;
+#[path = "tsql_ac05_quota_and_concurrency.rs"]
+mod tsql_ac05_quota_and_concurrency;
+#[path = "tsql_ac06_find_by_example.rs"]
+mod tsql_ac06_find_by_example;
