@@ -106,3 +106,46 @@ async fn piir_ac15_message_key_refused_and_reply_columns_redacted() {
     }
     assert!(rows.iter().all(|r| r.contains(REDACTION)), "a marker stands in every row: {rows:#?}");
 }
+
+/// Review finding PIIR-R4-001: the stored key form depends on the scope the
+/// first send ran in, so a retry from the other scope must still find it.
+#[tokio::test]
+async fn piir_ac15_dedupe_holds_across_tagged_and_untagged_sends() {
+    let dir = TempDataDir::new();
+    let db = Db::open(&dir.0).expect("open db");
+    db.migrate().await.expect("migrate");
+    let a = tenant(&db, "piir ac15 cross sender").await;
+    let b = tenant(&db, "piir ac15 cross recipient").await;
+    let names = ["email".to_string()];
+    let tagged_key = format!("order-{EMAIL}");
+    let tagged = |key: String| {
+        let (db, a, b, names) = (&db, &a, &b, &names);
+        logsink::scoped(async move {
+            logsink::arm(names, &json!({"email": EMAIL}));
+            send(db, a, &b.namespace, &key).await
+        })
+    };
+
+    // Tagged first, untagged retry of the same key.
+    let first = tagged(tagged_key.clone()).await;
+    assert!(!first.deduped);
+    assert!(message_rows(&db).iter().all(|r| !r.contains(EMAIL)), "premise: the tagged send stored a digest");
+    let retry = send(&db, &a, &b.namespace, &tagged_key).await;
+    assert!(retry.deduped && retry.message_id == first.message_id, "an untagged retry finds the tagged send");
+
+    // Untagged first, tagged retry of the same key.
+    let plain_key = format!("invoice-{EMAIL}");
+    let plain = send(&db, &a, &b.namespace, &plain_key).await;
+    assert!(!plain.deduped);
+    assert!(message_rows(&db).iter().any(|r| r.contains(&plain_key)), "premise: the untagged send stored the raw key");
+    let retry = tagged(plain_key.clone()).await;
+    assert!(retry.deduped && retry.message_id == plain.message_id, "a tagged retry finds the untagged send");
+
+    // Different tagged keys stay apart; untagged dedupe is unchanged.
+    let other = tagged(format!("refund-{EMAIL}")).await;
+    assert!(!other.deduped && other.message_id != first.message_id && other.message_id != plain.message_id);
+    let again = send(&db, &a, &b.namespace, "plain-key-1").await;
+    let resend = send(&db, &a, &b.namespace, "plain-key-1").await;
+    assert!(!again.deduped && resend.deduped && resend.message_id == again.message_id);
+    assert_eq!(message_rows(&db).len(), 4, "four distinct sends, every retry deduped");
+}

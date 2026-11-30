@@ -105,23 +105,31 @@ impl LogSink {
     }
 
     /// [`Self::write_through_with`] for a lookup key (a message's
-    /// `dedupe_key`): a key holding a tagged value is stored as [`REDACTION`]
-    /// plus the SHA-256 of the raw key, so the same raw key still finds its
+    /// `dedupe_key`): a key holding a tagged value is stored as
+    /// [`digest_key`] of the raw key, so the same raw key still finds its
     /// row and two different tagged keys never collide on one marker; any
-    /// other key is stored as given.
+    /// other key is stored as given. A lookup matches either stored form
+    /// (the raw key or its digest) whatever the current scope, so a retry
+    /// that crosses into or out of a tagged call still finds its row.
     pub fn write_through_key_with(self, pii: &PiiSet, key: &str) -> String {
         let _ = self;
         if pii.redact(key) == key {
             return key.to_string();
         }
-        let digest: String = Sha256::digest(key.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
-        format!("{REDACTION}sha256:{digest}")
+        digest_key(key)
     }
 
     /// [`Self::write_through_json_with`] with the current call's set.
     pub fn write_through_json(self, text: &str) -> String {
         self.write_through_json_with(&current(), text)
     }
+}
+
+/// The stored form of a lookup key holding a tagged value: [`REDACTION`]
+/// plus the SHA-256 of the raw key.
+pub fn digest_key(key: &str) -> String {
+    let digest: String = Sha256::digest(key.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    format!("{REDACTION}sha256:{digest}")
 }
 
 /// A function that writes into a sink table or column without going through

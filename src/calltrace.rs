@@ -339,11 +339,15 @@ impl Redactor {
 ///    `{{ secret.x }}`, left by an earlier writer's pass);
 /// 3. an occurrence lying wholly inside a marker is dropped, so `pii` inside
 ///    `[redacted:pii]` is never matched again and a second pass is stable;
-/// 4. the kept occurrences that overlap or touch merge into one span, which
-///    also takes in every marker one of them overlaps (`***abc` holding the
-///    secret `*abc` is raw-needle territory end to end). Each span is
-///    replaced once, by the replacement of the longest needle in it (ties:
-///    the first in `needles`), so no tail of a partial overlap survives.
+/// 4. the kept occurrences that overlap (share at least one byte) merge into
+///    one span, which also takes in every marker one of them overlaps
+///    (`***abc` holding the secret `*abc` is raw-needle territory end to
+///    end). Each span is replaced once, by the replacement of the longest
+///    needle in it (ties: the first in `needles`), so no tail of a partial
+///    overlap survives. Occurrences that merely touch stay separate spans,
+///    each with its own replacement in order, so two adjacent distinct
+///    values both keep their placeholder (`{{ secret.A }}{{ secret.B }}`)
+///    and a replay restores both.
 ///
 /// Markers no kept occurrence overlaps are copied unchanged. Every interval
 /// edge is a match edge, so slicing stays on char boundaries.
@@ -405,7 +409,9 @@ pub fn scrub(needles: &[(String, String)], s: &str) -> String {
         let mut spans: Vec<(usize, usize, Option<usize>)> = Vec::with_capacity(items.len());
         for (start, end, best) in items {
             match spans.last_mut() {
-                Some(last) if start <= last.1 => {
+                // Overlap only: a span starting where the last one ends
+                // keeps its own replacement.
+                Some(last) if start < last.1 => {
                     last.1 = last.1.max(end);
                     last.2 = pick(last.2, best);
                 }
@@ -642,6 +648,44 @@ mod tests {
             let once = scrub(needles, s);
             assert_eq!(scrub(needles, &once), once, "{s:?}");
         }
+    }
+
+    #[test]
+    fn touching_needles_keep_their_own_replacements_in_order() {
+        // Sol PIIR-R4-002: adjacent, non-overlapping matches are two spans.
+        let mut secrets = HashMap::new();
+        secrets.insert("A".to_string(), "abcd".to_string());
+        secrets.insert("B".to_string(), "uvwxyz".to_string());
+        let r = Redactor::new(&secrets);
+        assert_eq!(r.text("abcduvwxyz"), "{{ secret.A }}{{ secret.B }}");
+        assert_eq!(r.text("x uvwxyzabcd y"), "x {{ secret.B }}{{ secret.A }} y");
+        // Tagged personal-data values side by side are two markers.
+        let tagged = [n("alice@example.com", "[redacted:pii]"), n("bob@example.com", "[redacted:pii]")];
+        let out = scrub(&tagged, "to alice@example.combob@example.com.");
+        assert_eq!(out, "to [redacted:pii][redacted:pii].");
+        assert_eq!(scrub(&tagged, &out), out);
+        // Mixed: overlapping pair merges, the touching neighbour stays apart.
+        let mixed = [n("abcd", "<1>"), n("cdef", "<2>"), n("ghij", "<3>")];
+        assert_eq!(scrub(&mixed, "abcdefghij"), "<1><3>");
+        // Repeated touching occurrences of one needle are one replacement each.
+        assert_eq!(scrub(&[n("***abc", "***")], "***abc***abc"), "******");
+    }
+
+    #[test]
+    fn a_request_with_two_adjacent_secrets_replays_both() {
+        // Sol PIIR-R4-002: the stored request must restore the whole
+        // argument, as on main, rather than only the longer secret.
+        let mut secrets = HashMap::new();
+        secrets.insert("A".to_string(), "abcd".to_string());
+        secrets.insert("B".to_string(), "uvwxyz".to_string());
+        let mut r = Redactor::new(&secrets);
+        let mut stored = r.value(&json!({"q": "abcduvwxyz", "list": ["uvwxyzabcd"]}));
+        assert_eq!(
+            stored,
+            json!({"q": "{{ secret.A }}{{ secret.B }}", "list": ["{{ secret.B }}{{ secret.A }}"]})
+        );
+        assert_eq!(unresolved_secret_key(&mut stored, &secrets), None);
+        assert_eq!(stored, json!({"q": "abcduvwxyz", "list": ["uvwxyzabcd"]}));
     }
 
     #[test]

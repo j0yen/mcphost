@@ -15983,7 +15983,7 @@ impl Db {
         self.with_conn(move |conn| {
             crate::txn::with_tx(conn, crate::txn::TxBehavior::Immediate, |conn| {
                 if let Some(key) = &dedupe_key
-                    && let Some(hit) = Self::dedupe_hit(conn, sender.id, key, now_ms, &pii)?
+                    && let Some(hit) = Self::dedupe_hit(conn, sender.id, key, now_ms)?
                 {
                     return Ok(hit);
                 }
@@ -16108,7 +16108,7 @@ impl Db {
         self.with_conn(move |conn| {
             crate::txn::with_tx(conn, crate::txn::TxBehavior::Immediate, |conn| {
                 if let Some(key) = &dedupe_key
-                    && let Some(hit) = Self::dedupe_hit(conn, sender.id, key, now_ms, &pii)?
+                    && let Some(hit) = Self::dedupe_hit(conn, sender.id, key, now_ms)?
                 {
                     return Ok(hit);
                 }
@@ -16201,26 +16201,36 @@ impl Db {
         sender_id: i64,
         key: &str,
         now_ms: i64,
-        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: the key is looked
-        // up in the form `insert_message` stored it.
-        pii: &crate::logsink::PiiSet,
     ) -> Result<Option<SendOutcome>, AppError> {
-        let key = crate::logsink::LogSink::Message.write_through_key_with(pii, key);
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: `insert_message`
+        // stores a tagged key as its digest and any other key as given. The
+        // lookup matches either form whatever the current scope (review
+        // finding PIIR-R4-001), so a retry crossing into or out of a tagged
+        // call still dedupes; the raw key is only a query parameter here.
+        let digest = crate::logsink::digest_key(key);
         // (message_id, thread_id, seq, created_unix_ms, refused_json, created_at)
         type DedupeRow = (String, String, i64, i64, Option<String>, String);
-        let existing: Option<DedupeRow> = conn
-            .query_row(
+        let rows: Vec<DedupeRow> = {
+            // Newest first: two rows exist only when an expired one's key
+            // was never cleared, and the newer is the one a resend means.
+            let mut stmt = conn.prepare(
                 "SELECT id, thread_id, seq, created_unix_ms, refused_json, created_at FROM messages \
-                 WHERE from_tenant_id = ?1 AND dedupe_key = ?2",
-                params![sender_id, key],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
-            )
-            .optional()?;
-        let Some((message_id, thread_id, seq, created_unix_ms, refused_json, created_at)) = existing
-        else {
-            return Ok(None);
+                 WHERE from_tenant_id = ?1 AND dedupe_key IN (?2, ?3) ORDER BY created_unix_ms DESC, rowid DESC",
+            )?;
+            stmt.query_map(params![sender_id, key, digest], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        if now_ms - created_unix_ms < MSG_DEDUPE_WINDOW_MS {
+        let mut live = None;
+        for row in rows {
+            if now_ms - row.3 >= MSG_DEDUPE_WINDOW_MS {
+                conn.execute("UPDATE messages SET dedupe_key = NULL WHERE id = ?1", params![row.0])?;
+            } else if live.is_none() {
+                live = Some(row);
+            }
+        }
+        if let Some((message_id, thread_id, seq, _, refused_json, created_at)) = live {
             // PRD-mcphost-agent-wake: a resend within the dedupe window
             // still needs the original recipients' tenant ids, not just
             // their namespaces, for `fire_message_triggers`' own lookup --
@@ -16254,7 +16264,6 @@ impl Db {
                 created_at,
             }));
         }
-        conn.execute("UPDATE messages SET dedupe_key = NULL WHERE id = ?1", params![message_id])?;
         Ok(None)
     }
 
