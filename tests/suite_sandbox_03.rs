@@ -187,6 +187,10 @@ mod piir_ac13_progress_message_redacted;
 mod piir_ac14_tool_run_message_and_nested_call_redacted;
 #[path = "piir_ac16_tagged_chain_child_redacts_untagged_parent.rs"]
 mod piir_ac16_tagged_chain_child_redacts_untagged_parent;
+#[path = "piir_ac18_test_trace_keeps_a_tagged_predecessors_values.rs"]
+mod piir_ac18_test_trace_keeps_a_tagged_predecessors_values;
+#[path = "piir_ac19_placeholder_shaped_output_is_redacted.rs"]
+mod piir_ac19_placeholder_shaped_output_is_redacted;
 #[path = "plainenv_ac01_env_reaches_process.rs"]
 mod plainenv_ac01_env_reaches_process;
 #[path = "plainenv_ac02_invalid_names_refused.rs"]
@@ -249,9 +253,3 @@ mod python_ac13_capacity_admission;
 mod python_ac14_cpu_budget_rate_limit;
 #[path = "qdiag_ac09_python_bridge_query_stats.rs"]
 mod qdiag_ac09_python_bridge_query_stats;
-#[path = "retshape_ac03_list_access_is_a_named_will_fail.rs"]
-mod retshape_ac03_list_access_is_a_named_will_fail;
-#[path = "retshape_ac04_envelope_behaves_as_plain_dict.rs"]
-mod retshape_ac04_envelope_behaves_as_plain_dict;
-#[path = "retshape_ac05_starter_example_shows_rows_access.rs"]
-mod retshape_ac05_starter_example_shows_rows_access;

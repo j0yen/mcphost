@@ -521,4 +521,14 @@ mod tests {
         assert_eq!(stored, json!({"email": "***", "q": "to [redacted:pii]", "k": "{{ secret.S }}"}));
         assert!(unresolved_secret_key(&mut stored, &secrets(&[("S", "hunter2-value")])).is_some());
     }
+
+    #[test]
+    fn a_tool_authored_placeholder_is_not_a_hiding_place_for_a_tagged_value() {
+        // Sol PIIR-R6-002: `{{ secret.a@b.io }}` printed by the tool itself.
+        let r = Redactor::new(&secrets(&[("S", "hunter2-value")])).with_pii(&pii(json!({"email": "a@b.io"})));
+        let out = r.text("hunter2-value {{ secret.a@b.io }} a@b.io");
+        assert_eq!(out, "{{ secret.S }} [redacted:pii] [redacted:pii]");
+        // The generated placeholder survives the sink's second pass too.
+        assert_eq!(pii(json!({"email": "a@b.io"})).redact(&out), out);
+    }
 }

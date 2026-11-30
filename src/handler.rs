@@ -9424,6 +9424,10 @@ impl McpHostHandler {
                 Ok(target) => target,
                 Err(refusal) => return Err(settle(refusal).await),
             };
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: armed as soon as
+        // the row is known, so a refusal of the `Resolved` stage below
+        // (`record_refused_call`'s error summary) is redacted too.
+        crate::logsink::arm(&target.row.pii_args, &args);
         let preflight_ctx = crate::preflight::Ctx {
             state: &self.state,
             mode: crate::preflight::Mode::Real,
@@ -9438,7 +9442,6 @@ impl McpHostHandler {
             return Err(settle(refusal).await);
         }
         let crate::preflight::Target { row, spec, kind, .. } = target;
-        crate::logsink::arm(&row.pii_args, &args);
 
         // PRD-mcphost-upstream-token-vault requirement 4 / AC6: resolved
         // (and, if it's within 120s of expiry, refreshed) BEFORE any of
@@ -9960,6 +9963,15 @@ impl McpHostHandler {
     /// (`http`) to echo the rendered request, secrets redacted, alongside
     /// the response.
     async fn tool_test(&self, tenant: &Tenant, args: Value) -> Result<Value, AppError> {
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2 (Sol PIIR-R6-001):
+        // ONE redaction scope around the execution AND the trace/`calls` row
+        // written after it, so what a dry-run predecessor or composed child
+        // arms during execution is still armed when this call records it.
+        // Boxed for the stack budget, as `call_published_tool`.
+        crate::logsink::scoped(Box::pin(self.tool_test_scoped(tenant, args))).await
+    }
+
+    async fn tool_test_scoped(&self, tenant: &Tenant, args: Value) -> Result<Value, AppError> {
         let local_name = args
             .get("name")
             .and_then(Value::as_str)
@@ -10218,6 +10230,10 @@ impl McpHostHandler {
         // PRD-mcphost-call-trace-replay requirement 1: a dry run writes a
         // `calls` row too (outcome `test`, never metered) so its result can
         // carry a `call_id` and be traced like any other call.
+        //
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: the tool's own
+        // tagged values first, before it executes.
+        crate::logsink::arm(&row.pii_args, &call_args);
         let trace_args = call_args.clone();
         let capture = crate::calltrace::enabled().then(crate::calltrace::new_capture);
         let started = Instant::now();
@@ -10369,9 +10385,12 @@ impl McpHostHandler {
         result: Result<Value, AppError>,
     ) -> Result<Value, AppError> {
         // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: a test or debug run
-        // writes a call trace too, so it arms its own scope with the tool's
-        // tagged values (boxed for the same stack-budget reason as
-        // `call_published_tool`).
+        // writes a call trace too. `tool_test`/`tool_run` already run this
+        // inside the one scope their execution armed (tool values first,
+        // then whatever a predecessor or child added), so this joins that
+        // scope and re-arming the tool's values changes nothing; a caller
+        // without a scope still gets one armed with the tool's values (boxed
+        // for the same stack-budget reason as `call_published_tool`).
         crate::logsink::scoped(Box::pin(async {
             crate::logsink::arm(pii_args, args);
             self.finish_test_call_armed(tenant, tool, args, secret_map, capture, duration_ms, error_info, result).await
@@ -11423,6 +11442,13 @@ impl McpHostHandler {
     /// rate limit checked before the sandbox ever runs (so the 31st call
     /// costs nothing, not even a build-state lookup).
     async fn tool_run(&self, tenant: &Tenant, args: Value) -> Result<Value, AppError> {
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2 (Claude R6-002):
+        // one redaction scope around the run AND the trace written after
+        // it, as `tool_test`. Boxed for the stack budget.
+        crate::logsink::scoped(Box::pin(self.tool_run_scoped(tenant, args))).await
+    }
+
+    async fn tool_run_scoped(&self, tenant: &Tenant, args: Value) -> Result<Value, AppError> {
         if !self.state.tool_run_limiter.allow(tenant.id) {
             return Err(AppError::Structured {
                 code: crate::errors::RATE_LIMITED,
@@ -11602,15 +11628,13 @@ impl McpHostHandler {
         // PRD-mcphost-call-trace-replay requirement 1: see `tool_test`.
         let trace_args = call_args.clone();
         let capture = crate::calltrace::enabled().then(crate::calltrace::new_capture);
-        let call = tokio::time::timeout(resolved_timeout, kind.tool_run(&row.spec, call_args, &ctx));
         // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: the run itself can
-        // write sinks (a message sent from the tool body), so its scope is
-        // armed with the tool's tagged values BEFORE it executes, not only
-        // for the trace written afterwards. Boxed for the stack budget.
-        let call = Box::pin(crate::logsink::scoped(async {
-            crate::logsink::arm(&row.pii_args, &trace_args);
-            call.await
-        }));
+        // write sinks (a message sent from the tool body), so the scope
+        // `tool_run` opened is armed with the tool's tagged values BEFORE it
+        // executes, and stays armed for the trace written afterwards. Boxed
+        // for the stack budget.
+        crate::logsink::arm(&row.pii_args, &trace_args);
+        let call = Box::pin(tokio::time::timeout(resolved_timeout, kind.tool_run(&row.spec, call_args, &ctx)));
         let outcome = match &dry_run {
             Some(dry_run) => {
                 let call = crate::dryrun::with_dry_run(dry_run.clone(), call);

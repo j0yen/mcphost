@@ -11,6 +11,7 @@
 //! `piir_sinks_cover_every_write` scans the source for a write that does not.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
@@ -196,11 +197,43 @@ pub fn redact_pii(text: &str) -> String {
     current().redact(text)
 }
 
+/// The most distinct tagged leaves one call's set holds (Claude R6-001): a
+/// tagged array or object argument can carry a 1 MiB request's worth of
+/// values, and every sink write scans every needle. Past this, or past
+/// [`MAX_PII_NEEDLE_BYTES`], the set is overflowed and fails closed.
+pub const MAX_PII_LEAVES: usize = 4096;
+
+/// The most bytes the needle forms of one call's set hold, all forms
+/// counted (see [`MAX_PII_LEAVES`]).
+pub const MAX_PII_NEEDLE_BYTES: usize = 1 << 20;
+
+/// The forms one leaf expands to: raw, JSON-escaped, two percent encodings
+/// and the form encoding. A set over more than `MAX_PII_LEAVES * FORMS`
+/// needles is overflowed.
+const FORMS: usize = 5;
+
+/// How many passes [`PiiSet::redact`] runs before it gives up on a stable
+/// result and fails closed. A pass changes the text only by replacing raw
+/// text, or touching markers, with one marker; a second pass is needed only
+/// when a replacement creates a new match across its own edge.
+const MAX_REDACT_PASSES: usize = 8;
+
 /// A call's tagged argument names and the needles their values expand to.
+///
+/// An overflowed set (more than [`MAX_PII_LEAVES`] distinct leaves or
+/// [`MAX_PII_NEEDLE_BYTES`] of needles) keeps its keys but no needles: every
+/// non-empty text it redacts becomes [`REDACTION`] whole, because a value
+/// past the cap was never collected and could be anywhere. The call itself
+/// runs and its caller's result is unchanged, as for any tagged call.
 #[derive(Clone, Debug, Default)]
 pub struct PiiSet {
     keys: Vec<String>,
     needles: Vec<(String, String)>,
+    /// The needle forms of `needles`, for de-duplication.
+    forms: HashSet<String>,
+    /// The bytes of every form in `needles`.
+    bytes: usize,
+    overflow: bool,
 }
 
 /// Everything but RFC 3986 unreserved characters: the form a URL component
@@ -212,52 +245,99 @@ impl PiiSet {
     /// least [`MIN_PII_NEEDLE`] characters and number leaves of at least
     /// [`MIN_PII_NEEDLE`] digits (objects and arrays flattened) become
     /// needles, in raw, JSON-escaped and percent-encoded form.
+    ///
+    /// More than [`MAX_PII_LEAVES`] distinct leaves, or more than
+    /// [`MAX_PII_NEEDLE_BYTES`] of needles, gives an overflowed set (see
+    /// [`PiiSet`]); the walk stops at the cap, so its cost is bounded by
+    /// the caps, not by the argument.
     pub fn from_args(names: &[String], args: &Value) -> Self {
-        let mut leaves = Vec::new();
+        let mut leaves = Leaves::default();
         for name in names {
             if let Some(v) = args.get(name) {
                 flatten(v, &mut leaves);
             }
         }
-        let mut forms: Vec<String> = Vec::new();
-        for leaf in leaves {
+        let mut set = PiiSet { keys: names.to_vec(), overflow: leaves.overflow, ..Default::default() };
+        for leaf in leaves.list {
+            if set.overflow {
+                break;
+            }
             let json_escaped = serde_json::to_string(&leaf).map(|j| j[1..j.len() - 1].to_string()).unwrap_or_default();
             let encoded_component = utf8_percent_encode(&leaf, COMPONENT).to_string();
             let encoded_strict = utf8_percent_encode(&leaf, NON_ALPHANUMERIC).to_string();
             let form_encoded = encoded_component.replace("%20", "+");
             for form in [leaf, json_escaped, encoded_component, encoded_strict, form_encoded] {
-                if !form.is_empty() && !forms.contains(&form) {
-                    forms.push(form);
-                }
+                set.push_form(form);
             }
         }
-        forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
-        Self {
-            keys: names.to_vec(),
-            needles: forms.into_iter().map(|f| (f, REDACTION.to_string())).collect(),
+        set.settle(true);
+        set
+    }
+
+    /// Adds one needle form unless it is empty or already held.
+    fn push_form(&mut self, form: String) {
+        if form.is_empty() || self.forms.contains(&form) {
+            return;
+        }
+        self.bytes += form.len();
+        self.forms.insert(form.clone());
+        self.needles.push((form, REDACTION.to_string()));
+        if self.bytes > MAX_PII_NEEDLE_BYTES || self.needles.len() > MAX_PII_LEAVES * FORMS {
+            self.overflow = true;
         }
     }
 
-    /// This set plus `other`: keys and needles joined, needles longest first.
+    /// Sorts the needles longest first when `changed`; an overflowed set
+    /// drops them (it redacts every text whole).
+    fn settle(&mut self, changed: bool) {
+        if self.overflow {
+            self.needles = Vec::new();
+            self.forms = HashSet::new();
+            self.bytes = 0;
+        } else if changed {
+            self.needles.sort_by_key(|(f, _)| std::cmp::Reverse(f.len()));
+        }
+    }
+
+    /// `true` when `other` adds nothing to this set: no new key, no new
+    /// needle, no overflow this set does not already have.
+    pub fn covers(&self, other: &PiiSet) -> bool {
+        (self.overflow || !other.overflow)
+            && other.keys.iter().all(|k| self.keys.contains(k))
+            && (self.overflow || other.needles.iter().all(|(f, _)| self.forms.contains(f)))
+    }
+
+    /// This set plus `other`: keys and needles joined, needles longest
+    /// first (sorted again only when `other` adds a needle), overflowed when
+    /// either is or the joined needles pass the caps.
     pub fn union(&self, other: &PiiSet) -> PiiSet {
-        let mut keys = self.keys.clone();
+        let mut out = self.clone();
         for k in &other.keys {
-            if !keys.contains(k) {
-                keys.push(k.clone());
+            if !out.keys.contains(k) {
+                out.keys.push(k.clone());
             }
         }
-        let mut needles = self.needles.clone();
-        for n in &other.needles {
-            if !needles.contains(n) {
-                needles.push(n.clone());
+        out.overflow |= other.overflow;
+        let before = out.needles.len();
+        for (form, _) in &other.needles {
+            if out.overflow {
+                break;
             }
+            out.push_form(form.clone());
         }
-        needles.sort_by_key(|(f, _)| std::cmp::Reverse(f.len()));
-        PiiSet { keys, needles }
+        let changed = out.needles.len() != before;
+        out.settle(changed);
+        out
     }
 
     pub fn is_empty(&self) -> bool {
         self.keys.is_empty()
+    }
+
+    /// `true` when the set passed [`MAX_PII_LEAVES`] or
+    /// [`MAX_PII_NEEDLE_BYTES`] and redacts every text whole.
+    pub fn is_overflowed(&self) -> bool {
+        self.overflow
     }
 
     /// The tagged argument names.
@@ -270,9 +350,25 @@ impl PiiSet {
         &self.needles
     }
 
-    /// `text` with every tagged value replaced through [`scrub`].
+    /// `text` with every tagged value replaced through [`scrub`], repeated
+    /// until a pass changes nothing, so `redact(redact(t)) == redact(t)`
+    /// (Sol PIIR-R6-003: a replacement can create a match across its own
+    /// edge, `abc` + `pii]x` over `abcx`). A text still changing after
+    /// [`MAX_REDACT_PASSES`] becomes [`REDACTION`] whole. An overflowed set
+    /// returns [`REDACTION`] for any non-empty text.
     pub fn redact(&self, text: &str) -> String {
-        scrub(&self.needles, text)
+        if self.overflow {
+            return if text.is_empty() { String::new() } else { REDACTION.to_string() };
+        }
+        let mut cur = std::borrow::Cow::Borrowed(text);
+        for _ in 0..MAX_REDACT_PASSES {
+            let next = scrub(&self.needles, &cur);
+            if next == *cur {
+                return next;
+            }
+            cur = std::borrow::Cow::Owned(next);
+        }
+        REDACTION.to_string()
     }
 
     /// [`Self::redact`] for a serialized JSON document. Plain-text
@@ -281,8 +377,12 @@ impl PiiSet {
     /// string leaf and an object key are scrubbed, a number leaf whose text
     /// holds a needle becomes the marker string. A document that already
     /// holds no needle is returned byte for byte; text that does not parse is
-    /// redacted as plain text.
+    /// redacted as plain text. An overflowed set stores the document as the
+    /// JSON string `"[redacted:pii]"`, which still parses.
     pub fn redact_json(&self, text: &str) -> String {
+        if self.overflow && !text.is_empty() {
+            return Value::String(REDACTION.to_string()).to_string();
+        }
         if self.needles.is_empty() {
             return text.to_string();
         }
@@ -348,9 +448,13 @@ impl PiiSet {
 /// 2. every marker already in `s`: a replacement (`[redacted:pii]`, left by
 ///    an earlier pass) or a secret placeholder (`{{ secret.NAME }}`, left by
 ///    the secret redaction that ran first);
-/// 3. an occurrence lying wholly inside a marker is dropped, so `pii` inside
-///    `[redacted:pii]` or `secret` inside `{{ secret.S }}` is never matched
-///    and a second pass is stable;
+/// 3. an occurrence lying wholly inside a replacement, or wholly inside a
+///    placeholder's fixed syntax (`{{ secret.` or ` }}`), is dropped, so
+///    `pii` inside `[redacted:pii]` or `secret` inside `{{ secret.S }}` is
+///    never matched. A placeholder's NAME is never spared (Sol PIIR-R6-002):
+///    tool output can print `{{ secret.a@b.io }}` itself, and only the fixed
+///    syntax is provably not tool data, so an occurrence in the name is kept
+///    and takes the whole placeholder with it (step 4);
 /// 4. the kept occurrences that overlap (share at least one byte) merge into
 ///    one span, which also takes in every marker one of them overlaps (a
 ///    tagged `pii]alice@example.com` starting inside a marker is raw value
@@ -381,17 +485,29 @@ fn scrub(needles: &[(String, String)], s: &str) -> String {
         return s.to_string();
     }
 
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
+    // `markers`: what a kept occurrence absorbs when it overlaps it (whole
+    // replacements, whole placeholders). `spared`: where an occurrence lying
+    // wholly inside is dropped (whole replacements, placeholder syntax only).
     let mut markers: Vec<(usize, usize)> = secret_placeholders(s);
+    let mut spared: Vec<(usize, usize)> = markers
+        .iter()
+        .flat_map(|&(start, end)| [(start, start + PLACEHOLDER_OPEN.len()), (end - PLACEHOLDER_CLOSE.len(), end)])
+        .collect();
     for (_, replacement) in needles {
         if !replacement.is_empty() && seen.insert(replacement.as_str()) {
-            markers.extend(s.match_indices(replacement.as_str()).map(|(at, m)| (at, at + m.len())));
+            let found: Vec<(usize, usize)> =
+                s.match_indices(replacement.as_str()).map(|(at, m)| (at, at + m.len())).collect();
+            markers.extend(&found);
+            spared.extend(found);
         }
     }
     markers.sort_unstable();
-    // reach[k]: the furthest end of markers[..=k], so "some marker starting
-    // at or before `start` ends at or after `end`" is one binary search.
-    let reach: Vec<usize> = markers
+    spared.sort_unstable();
+    // reach[k]: the furthest end of spared[..=k], so "some spared interval
+    // starting at or before `start` ends at or after `end`" is one binary
+    // search.
+    let reach: Vec<usize> = spared
         .iter()
         .scan(0, |far, &(_, end)| {
             *far = (*far).max(end);
@@ -399,7 +515,7 @@ fn scrub(needles: &[(String, String)], s: &str) -> String {
         })
         .collect();
     hits.retain(|&(start, end, _)| {
-        let k = markers.partition_point(|&(m, _)| m <= start);
+        let k = spared.partition_point(|&(m, _)| m <= start);
         k == 0 || reach[k - 1] < end
     });
     if hits.is_empty() {
@@ -454,26 +570,55 @@ fn scrub(needles: &[(String, String)], s: &str) -> String {
     out
 }
 
+/// The fixed syntax around a secret placeholder's name.
+const PLACEHOLDER_OPEN: &str = "{{ secret.";
+const PLACEHOLDER_CLOSE: &str = " }}";
+
 /// The `{{ secret.NAME }}` placeholders in `s` (a name of at least one
 /// character with no space or brace), as byte intervals.
 fn secret_placeholders(s: &str) -> Vec<(usize, usize)> {
-    const OPEN: &str = "{{ secret.";
-    const CLOSE: &str = " }}";
     let mut out = Vec::new();
-    for (at, _) in s.match_indices(OPEN) {
-        let name_start = at + OPEN.len();
-        let Some(len) = s[name_start..].find(CLOSE) else { continue };
+    for (at, _) in s.match_indices(PLACEHOLDER_OPEN) {
+        let name_start = at + PLACEHOLDER_OPEN.len();
+        let Some(len) = s[name_start..].find(PLACEHOLDER_CLOSE) else { continue };
         let name = &s[name_start..name_start + len];
         if !name.is_empty() && !name.contains(|c: char| c.is_whitespace() || c == '{' || c == '}') {
-            out.push((at, name_start + len + CLOSE.len()));
+            out.push((at, name_start + len + PLACEHOLDER_CLOSE.len()));
         }
     }
     out
 }
 
+/// The distinct leaves [`flatten`] collected, in first-seen order, and
+/// whether there were more than [`MAX_PII_LEAVES`] of them.
+#[derive(Default)]
+struct Leaves {
+    seen: HashSet<String>,
+    list: Vec<String>,
+    overflow: bool,
+}
+
+impl Leaves {
+    fn push(&mut self, leaf: String) {
+        if self.overflow || self.seen.contains(&leaf) {
+            return;
+        }
+        if self.list.len() >= MAX_PII_LEAVES {
+            self.overflow = true;
+            return;
+        }
+        self.seen.insert(leaf.clone());
+        self.list.push(leaf);
+    }
+}
+
 /// The leaves of `v` long enough to be needles: a string by its characters,
-/// a number by its digits (R3: `-12` and `1.2` stay readable).
-fn flatten(v: &Value, out: &mut Vec<String>) {
+/// a number by its digits (R3: `-12` and `1.2` stay readable). Stops once
+/// `out` overflows.
+fn flatten(v: &Value, out: &mut Leaves) {
+    if out.overflow {
+        return;
+    }
     match v {
         Value::String(s) if s.chars().count() >= MIN_PII_NEEDLE => out.push(s.clone()),
         Value::Number(n) => {
@@ -521,8 +666,13 @@ pub fn arm(names: &[String], args: &Value) {
     if names.is_empty() {
         return;
     }
-    let added = PiiSet::from_args(names, args);
     let _ = ARMED.try_with(|cell| {
+        let added = PiiSet::from_args(names, args);
+        // Re-arming what the scope already holds (the same tool armed at
+        // execution and again at recording) leaves the set as it is.
+        if cell.borrow().covers(&added) {
+            return;
+        }
         let merged = Arc::new(cell.borrow().union(&added));
         *cell.borrow_mut() = merged;
     });
@@ -648,6 +798,30 @@ mod scrub_tests {
     }
 
     #[test]
+    fn a_tagged_value_inside_a_tool_authored_placeholder_is_redacted() {
+        // Sol PIIR-R6-002: placeholder-shaped text in tool output spares
+        // only its fixed syntax, never the name.
+        let tagged = set(json!({"email": "a@b.io"}));
+        assert_eq!(stable(&tagged, "saw {{ secret.a@b.io }} here"), "saw [redacted:pii] here");
+        assert_eq!(stable(&tagged, "{{ secret.x-a@b.io-y }}"), "[redacted:pii]");
+        // A genuine placeholder for a secret name holding no tagged value stays whole.
+        assert_eq!(stable(&tagged, "key {{ secret.API_KEY }} for a@b.io"), "key {{ secret.API_KEY }} for [redacted:pii]");
+        // A value spanning the syntax into the name is not spared either.
+        let tagged = set(json!({"v": "secret.a@b"}));
+        assert_eq!(stable(&tagged, "{{ secret.a@b.io }}"), "[redacted:pii]");
+    }
+
+    #[test]
+    fn a_match_created_across_a_replacement_edge_is_resolved_in_the_first_redaction() {
+        // Sol PIIR-R6-003: `abc` then `pii]x` across the new marker's edge.
+        let tagged = set(json!({"a": "abc", "b": "pii]x"}));
+        let once = tagged.redact("abcx");
+        assert_eq!(once, "[redacted:pii]");
+        assert_eq!(tagged.redact(&once), once);
+        assert_eq!(stable(&tagged, "1 abcx 2 abc 3"), "1 [redacted:pii] 2 [redacted:pii] 3");
+    }
+
+    #[test]
     fn redaction_handles_non_ascii_text_and_values() {
         let tagged = set(json!({"a": "café-ü", "b": "ééé"}));
         assert_eq!(stable(&tagged, "é café-ü café-üé"), "é [redacted:pii] [redacted:pii]é");
@@ -712,6 +886,68 @@ mod json_tests {
         .await;
         // A new top-level call starts empty again.
         scoped(async { assert!(current().is_empty()) }).await;
+    }
+
+    #[tokio::test]
+    async fn a_tool_authored_placeholder_holding_a_tagged_value_is_redacted_through_a_sink() {
+        scoped(async {
+            arm(&["email".to_string()], &json!({"email": "a@b.io"}));
+            for sink in LogSink::ALL {
+                let out = sink.write_through("bad {{ secret.a@b.io }}");
+                assert!(!out.contains("a@b.io"), "{sink}: {out}");
+            }
+            assert_eq!(LogSink::ToolLog.write_through("{{ secret.TOKEN }} ok"), "{{ secret.TOKEN }} ok");
+        })
+        .await;
+    }
+
+    #[test]
+    fn a_huge_tagged_array_overflows_in_bounded_time_and_redacts_whole() {
+        // Claude R6-001: 100k distinct leaves (more than a 1 MiB body holds).
+        let leaves: Vec<Value> = (0..100_000).map(|i| json!(format!("person{i}@example.com"))).collect();
+        let args = json!({"emails": leaves, "note": "keep"});
+        let started = std::time::Instant::now();
+        let set = PiiSet::from_args(&["emails".to_string()], &args);
+        let joined = PiiSet::from_args(&["email".to_string()], &json!({"email": "a@b.io"})).union(&set);
+        let line = joined.redact("sent to person99999@example.com and person1@example.com");
+        let doc = joined.redact_json(r#"{"to":"person5@example.com","n":1}"#);
+        let elapsed = started.elapsed();
+        // Generous ceiling for a debug build; the quadratic de-duplication
+        // this replaces took minutes at this size.
+        assert!(elapsed < std::time::Duration::from_secs(10), "took {elapsed:?}");
+        assert!(set.is_overflowed() && joined.is_overflowed());
+        assert!(set.needles().is_empty(), "an overflowed set holds no needles");
+        assert_eq!(line, REDACTION);
+        assert_eq!(serde_json::from_str::<Value>(&doc).expect("still JSON"), json!(REDACTION));
+        assert_eq!(joined.redact(""), "");
+        assert_eq!(joined.redact(&line), line, "stable");
+        // Arming it fails closed for every write in the scope.
+        assert_eq!(LogSink::ToolLog.write_through_with(&joined, "unrelated text"), REDACTION);
+    }
+
+    #[test]
+    fn a_tagged_array_at_the_cap_keeps_its_needles() {
+        let leaves: Vec<Value> = (0..MAX_PII_LEAVES).map(|i| json!(format!("p{i}@x.io"))).collect();
+        // Duplicates do not count toward the cap.
+        let mut with_dupes = leaves.clone();
+        with_dupes.extend(leaves.iter().cloned());
+        let set = PiiSet::from_args(&["e".to_string()], &json!({"e": with_dupes}));
+        assert!(!set.is_overflowed());
+        assert_eq!(set.redact("to p4095@x.io, cc keep@me.io"), "to [redacted:pii], cc keep@me.io");
+        let one_more: Vec<Value> = (0..=MAX_PII_LEAVES).map(|i| json!(format!("p{i}@x.io"))).collect();
+        assert!(PiiSet::from_args(&["e".to_string()], &json!({"e": one_more})).is_overflowed());
+    }
+
+    #[test]
+    fn re_arming_held_values_changes_nothing() {
+        let a = PiiSet::from_args(&["email".to_string()], &json!({"email": "a@b.io"}));
+        let same = PiiSet::from_args(&["email".to_string()], &json!({"email": "a@b.io"}));
+        assert!(a.covers(&same) && a.covers(&PiiSet::default()));
+        let other = PiiSet::from_args(&["phone".to_string()], &json!({"phone": "555-0101"}));
+        assert!(!a.covers(&other));
+        let both = a.union(&other);
+        assert!(both.covers(&a) && both.covers(&other));
+        assert_eq!(both.union(&same).needles(), both.needles(), "nothing new, same order");
     }
 
     #[tokio::test]
