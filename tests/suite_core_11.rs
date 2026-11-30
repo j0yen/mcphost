@@ -896,6 +896,8 @@ mod piir_ac11_publish_and_pii_args_are_one_write;
 mod piir_ac12_shared_spec_exposes_pii_args;
 #[path = "piir_ac15_message_key_and_refused_columns_redacted.rs"]
 mod piir_ac15_message_key_and_refused_columns_redacted;
+#[path = "piir_ac17_trigger_receipt_excerpt_redacted.rs"]
+mod piir_ac17_trigger_receipt_excerpt_redacted;
 #[path = "plancat_ac01_missing_state_quotas_default_from_catalog.rs"]
 mod plancat_ac01_missing_state_quotas_default_from_catalog;
 #[path = "plancat_ac02_startup_logs_defaulted_fields.rs"]
