@@ -60,7 +60,7 @@ fn fn_body(text: &str, name: &str) -> Option<String> {
 /// Every write into a sink table or column in `files` (`(repo-relative path, text)`).
 fn find_writes(files: &[(String, String)]) -> Vec<Write> {
     // The table a statement writes, then what must hold for it to be a sink write.
-    let stmt = Regex::new(r"(?i)(INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE)\s+(logs|messages|call_traces|calls|runs)\b").expect("regex");
+    let stmt = Regex::new(r"(?i)(INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE)\s+(logs|messages|call_traces|calls|runs|trigger_receipts)\b").expect("regex");
     let mut writes = Vec::new();
     for (file, text) in files {
         let lines: Vec<&str> = text.lines().collect();
@@ -74,11 +74,11 @@ fn find_writes(files: &[(String, String)]) -> Vec<Write> {
             let upper = window.to_ascii_uppercase();
             let cut = limit.iter().filter_map(|l| upper.find(l)).min().unwrap_or(window.len());
             let head = &window[..cut];
-            // The sinks: the three tables take text only by INSERT (an UPDATE of a
+            // The sinks: the four tables take text only by INSERT (an UPDATE of a
             // dedupe key or a test back-date writes no tool output), the two
             // columns are checked by name.
             let is_sink_write = match (verb.starts_with("INSERT"), table.as_str()) {
-                (true, "logs" | "messages" | "call_traces") => true,
+                (true, "logs" | "messages" | "call_traces" | "trigger_receipts") => true,
                 (true, "calls") => head.contains("error_summary"),
                 (_, "runs") => head.contains("error_data_json"),
                 _ => false,

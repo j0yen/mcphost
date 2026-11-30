@@ -40,6 +40,9 @@ pub enum LogSink {
     RunError,
     /// `messages`, a message written while a tool call runs.
     Message,
+    /// `trigger_receipts.output_excerpt`, the cut of a trigger-fired run's
+    /// result or error text.
+    TriggerReceipt,
 }
 
 impl fmt::Display for LogSink {
@@ -50,6 +53,7 @@ impl fmt::Display for LogSink {
             LogSink::CallErrorSummary => "CallErrorSummary",
             LogSink::RunError => "RunError",
             LogSink::Message => "Message",
+            LogSink::TriggerReceipt => "TriggerReceipt",
         })
     }
 }
@@ -57,8 +61,14 @@ impl fmt::Display for LogSink {
 impl LogSink {
     /// Every variant. `piir_ac07` reads the enum's own source and fails when a
     /// variant is missing here.
-    pub const ALL: [LogSink; 5] =
-        [LogSink::ToolLog, LogSink::CallTrace, LogSink::CallErrorSummary, LogSink::RunError, LogSink::Message];
+    pub const ALL: [LogSink; 6] = [
+        LogSink::ToolLog,
+        LogSink::CallTrace,
+        LogSink::CallErrorSummary,
+        LogSink::RunError,
+        LogSink::Message,
+        LogSink::TriggerReceipt,
+    ];
 
     /// The `Display` name of every variant, in declaration order: the list the
     /// generated contract carries.
@@ -78,6 +88,7 @@ impl LogSink {
             }
             LogSink::RunError => &[("src/db.rs", "finalize_run")],
             LogSink::Message => &[("src/db.rs", "insert_message")],
+            LogSink::TriggerReceipt => &[("src/receipts.rs", "insert_trigger_receipt")],
         }
     }
 
@@ -259,8 +270,9 @@ impl PiiSet {
         &self.needles
     }
 
+    /// `text` with every tagged value replaced through [`scrub`].
     pub fn redact(&self, text: &str) -> String {
-        crate::calltrace::scrub(&self.needles, text)
+        scrub(&self.needles, text)
     }
 
     /// [`Self::redact`] for a serialized JSON document. Plain-text
@@ -326,6 +338,139 @@ impl PiiSet {
     }
 }
 
+/// Replaces every `(needle, replacement)` occurrence in `s` (the tagged
+/// values of a [`PiiSet`]), working on intervals of the original text rather
+/// than on a cursor. Personal data only: the secret redaction
+/// ([`crate::calltrace::Redactor`]) keeps its own longest-first replacement,
+/// whose placeholders a stored request replays.
+///
+/// 1. every occurrence of every needle, overlapping ones included;
+/// 2. every marker already in `s`: a replacement (`[redacted:pii]`, left by
+///    an earlier pass) or a secret placeholder (`{{ secret.NAME }}`, left by
+///    the secret redaction that ran first);
+/// 3. an occurrence lying wholly inside a marker is dropped, so `pii` inside
+///    `[redacted:pii]` or `secret` inside `{{ secret.S }}` is never matched
+///    and a second pass is stable;
+/// 4. the kept occurrences that overlap (share at least one byte) merge into
+///    one span, which also takes in every marker one of them overlaps (a
+///    tagged `pii]alice@example.com` starting inside a marker is raw value
+///    territory end to end). Each span is replaced once, by the replacement
+///    of the longest needle in it, so no tail of a partial overlap survives.
+///    Occurrences that merely touch stay separate spans.
+///
+/// Markers no kept occurrence overlaps are copied unchanged. Every interval
+/// edge is a match edge, so slicing stays on char boundaries.
+fn scrub(needles: &[(String, String)], s: &str) -> String {
+    if needles.is_empty() || s.is_empty() {
+        return s.to_string();
+    }
+    // (start, end, needle index)
+    let mut hits: Vec<(usize, usize, usize)> = Vec::new();
+    for (idx, (needle, _)) in needles.iter().enumerate() {
+        if needle.is_empty() {
+            continue;
+        }
+        let mut from = 0;
+        while let Some(off) = s[from..].find(needle.as_str()) {
+            let at = from + off;
+            hits.push((at, at + needle.len(), idx));
+            from = at + s[at..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    if hits.is_empty() {
+        return s.to_string();
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut markers: Vec<(usize, usize)> = secret_placeholders(s);
+    for (_, replacement) in needles {
+        if !replacement.is_empty() && seen.insert(replacement.as_str()) {
+            markers.extend(s.match_indices(replacement.as_str()).map(|(at, m)| (at, at + m.len())));
+        }
+    }
+    markers.sort_unstable();
+    // reach[k]: the furthest end of markers[..=k], so "some marker starting
+    // at or before `start` ends at or after `end`" is one binary search.
+    let reach: Vec<usize> = markers
+        .iter()
+        .scan(0, |far, &(_, end)| {
+            *far = (*far).max(end);
+            Some(*far)
+        })
+        .collect();
+    hits.retain(|&(start, end, _)| {
+        let k = markers.partition_point(|&(m, _)| m <= start);
+        k == 0 || reach[k - 1] < end
+    });
+    if hits.is_empty() {
+        return s.to_string();
+    }
+
+    // The longer needle wins a span; equal lengths keep the earlier one.
+    let rank = |idx: usize| (needles[idx].0.len(), std::cmp::Reverse(idx));
+    let pick = |a: Option<usize>, b: Option<usize>| match (a, b) {
+        (Some(x), Some(y)) => Some(if rank(y) > rank(x) { y } else { x }),
+        (x, None) => x,
+        (None, y) => y,
+    };
+    let merge = |mut items: Vec<(usize, usize, Option<usize>)>| {
+        items.sort_unstable_by_key(|&(start, end, _)| (start, end));
+        let mut spans: Vec<(usize, usize, Option<usize>)> = Vec::with_capacity(items.len());
+        for (start, end, best) in items {
+            match spans.last_mut() {
+                // Overlap only: a span starting where the last one ends is its own.
+                Some(last) if start < last.1 => {
+                    last.1 = last.1.max(end);
+                    last.2 = pick(last.2, best);
+                }
+                _ => spans.push((start, end, best)),
+            }
+        }
+        spans
+    };
+    let mut spans = merge(hits.into_iter().map(|(start, end, idx)| (start, end, Some(idx))).collect());
+    let overlapped: Vec<(usize, usize, Option<usize>)> = markers
+        .into_iter()
+        .filter(|&(start, end)| {
+            let k = spans.partition_point(|&(_, span_end, _)| span_end <= start);
+            spans.get(k).is_some_and(|&(span_start, _, _)| span_start < end)
+        })
+        .map(|(start, end)| (start, end, None))
+        .collect();
+    if !overlapped.is_empty() {
+        spans.extend(overlapped);
+        spans = merge(spans);
+    }
+
+    let mut out = String::with_capacity(s.len());
+    let mut pos = 0;
+    for (start, end, best) in spans {
+        out.push_str(&s[pos..start]);
+        // Every span holds at least one needle: a marker joins only through one.
+        out.push_str(best.map_or("", |idx| needles[idx].1.as_str()));
+        pos = end;
+    }
+    out.push_str(&s[pos..]);
+    out
+}
+
+/// The `{{ secret.NAME }}` placeholders in `s` (a name of at least one
+/// character with no space or brace), as byte intervals.
+fn secret_placeholders(s: &str) -> Vec<(usize, usize)> {
+    const OPEN: &str = "{{ secret.";
+    const CLOSE: &str = " }}";
+    let mut out = Vec::new();
+    for (at, _) in s.match_indices(OPEN) {
+        let name_start = at + OPEN.len();
+        let Some(len) = s[name_start..].find(CLOSE) else { continue };
+        let name = &s[name_start..name_start + len];
+        if !name.is_empty() && !name.contains(|c: char| c.is_whitespace() || c == '{' || c == '}') {
+            out.push((at, name_start + len + CLOSE.len()));
+        }
+    }
+    out
+}
+
 /// The leaves of `v` long enough to be needles: a string by its characters,
 /// a number by its digits (R3: `-12` and `1.2` stay readable).
 fn flatten(v: &Value, out: &mut Vec<String>) {
@@ -350,17 +495,28 @@ tokio::task_local! {
     static ARMED: RefCell<Arc<PiiSet>>;
 }
 
-/// Runs `fut` in its own scope that starts from the enclosing scope's armed
-/// set (empty outside any scope): a nested call (a chain step, a composed
-/// tool) keeps redacting its parent's tagged values, and what [`arm`] adds
-/// inside never reaches the parent, whose set is untouched when `fut` ends.
+/// Runs `fut` as a tool call's redaction scope. Outside any scope it opens
+/// a new one, empty until [`arm`]. Inside one (a published call reached from
+/// another call: a nested `host.tool_call`, a shared tool) it runs `fut` in
+/// the enclosing scope itself: one call tree, one set. A value tagged
+/// anywhere in the tree is personal data for the whole tree for the rest of
+/// the call, so the child redacts its parent's values and what the child
+/// arms stays armed after it returns, when the parent persists the child's
+/// output (its trace, its error summary). The set only grows.
 pub async fn scoped<F: Future>(fut: F) -> F::Output {
-    ARMED.scope(RefCell::new(current()), fut).await
+    if ARMED.try_with(|_| ()).is_ok() {
+        fut.await
+    } else {
+        ARMED.scope(RefCell::new(Arc::default()), fut).await
+    }
 }
 
 /// Arms the current scope with the tagged values `args` holds under `names`,
-/// added to what the scope already holds (a parent's values); a no-op for an
-/// untagged tool or outside a [`scoped`] call.
+/// added to what the scope already holds (a parent's values, a sibling's);
+/// a no-op for an untagged tool or outside a [`scoped`] call. Every place
+/// a published tool's row is resolved to run inside a call arms it: the
+/// call itself, and each composed child (`kinds::compose_dispatch`), whose
+/// values thereby join the enclosing call's set.
 pub fn arm(names: &[String], args: &Value) {
     if names.is_empty() {
         return;
@@ -437,6 +593,69 @@ mod tests {
 }
 
 #[cfg(test)]
+mod scrub_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn set(args: Value) -> PiiSet {
+        let names: Vec<String> = args.as_object().expect("object").keys().cloned().collect();
+        PiiSet::from_args(&names, &args)
+    }
+
+    fn stable(set: &PiiSet, s: &str) -> String {
+        let once = set.redact(s);
+        assert_eq!(set.redact(&once), once, "second pass over {s:?}");
+        once
+    }
+
+    #[test]
+    fn a_tagged_value_holding_the_whole_marker_is_redacted() {
+        let tagged = set(json!({"v": "[redacted:pii]alice@example.com", "w": "pii"}));
+        assert_eq!(stable(&tagged, "x [redacted:pii]alice@example.com y"), "x [redacted:pii] y");
+    }
+
+    #[test]
+    fn a_tagged_value_starting_inside_the_marker_is_redacted() {
+        // Sol PIIR-R3-001: `pii]alice@example.com` starts inside `[redacted:pii]`.
+        let tagged = set(json!({"v": "pii]alice@example.com"}));
+        let out = stable(&tagged, "to [redacted:pii]alice@example.com.");
+        assert!(!out.contains("alice"), "{out}");
+        assert_eq!(out, "to [redacted:pii].");
+    }
+
+    #[test]
+    fn overlapping_tagged_values_leave_no_tail() {
+        let two = set(json!({"a": "abcdef", "b": "defghi"}));
+        assert_eq!(stable(&two, "x abcdefghi y"), "x [redacted:pii] y");
+        // The earlier, shorter value must not leave the longer one's tail.
+        let two = set(json!({"a": "abc", "b": "bcde"}));
+        assert_eq!(stable(&two, "abcde!"), "[redacted:pii]!");
+        // Overlapping occurrences of one value are one span.
+        assert_eq!(stable(&set(json!({"a": "aXa"})), "aXaXa"), "[redacted:pii]");
+        // Values side by side keep a marker each.
+        let side = set(json!({"a": "alice@example.com", "b": "bob@example.com"}));
+        assert_eq!(stable(&side, "to alice@example.combob@example.com."), "to [redacted:pii][redacted:pii].");
+    }
+
+    #[test]
+    fn a_tagged_value_inside_a_marker_or_a_secret_placeholder_is_not_rematched() {
+        let tagged = set(json!({"a": "pii", "b": "secret"}));
+        let s = "[redacted:pii] and {{ secret.x }} stay; pii and secret go";
+        assert_eq!(stable(&tagged, s), "[redacted:pii] and {{ secret.x }} stay; [redacted:pii] and [redacted:pii] go");
+        // A value running out of a placeholder into raw text is raw text: the span takes both.
+        let tagged = set(json!({"a": "x }}tail"}));
+        assert_eq!(stable(&tagged, "{{ secret.x }}tail!"), "[redacted:pii]!");
+    }
+
+    #[test]
+    fn redaction_handles_non_ascii_text_and_values() {
+        let tagged = set(json!({"a": "café-ü", "b": "ééé"}));
+        assert_eq!(stable(&tagged, "é café-ü café-üé"), "é [redacted:pii] [redacted:pii]é");
+        assert_eq!(stable(&tagged, "éééé"), "[redacted:pii]");
+    }
+}
+
+#[cfg(test)]
 mod json_tests {
     use super::*;
     use serde_json::json;
@@ -454,7 +673,7 @@ mod json_tests {
     }
 
     #[tokio::test]
-    async fn a_nested_scope_inherits_the_parent_set_and_restores_it() {
+    async fn a_nested_scope_inherits_the_parent_set_and_its_own_tags_flow_up() {
         scoped(async {
             arm(&["email".to_string()], &json!({"email": "parent@b.io"}));
             let inner = scoped(async {
@@ -468,11 +687,31 @@ mod json_tests {
             })
             .await;
             assert_eq!(inner.keys(), ["email".to_string(), "phone".to_string()]);
-            // The parent's own set is unchanged by the child and still redacts.
-            assert_eq!(current().keys(), ["email".to_string()]);
-            assert_eq!(redact_pii("parent@b.io 555-0101"), "[redacted:pii] 555-0101");
+            // Sol PIIR-R5-003: the parent persists the child's output after the
+            // child returns, so the child's value stays armed in the parent.
+            assert_eq!(current().keys(), ["email".to_string(), "phone".to_string()]);
+            assert_eq!(redact_pii("parent@b.io 555-0101"), "[redacted:pii] [redacted:pii]");
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn an_untagged_parent_keeps_a_tagged_childs_values_for_the_rest_of_the_call() {
+        scoped(async {
+            // The parent is untagged; its first child is tagged, its second is not.
+            arm(&[], &json!({}));
+            scoped(async { arm(&["email".to_string()], &json!({"email": "child@b.io"})) }).await;
+            let sibling = scoped(async { redact_pii("sibling saw child@b.io") }).await;
+            assert_eq!(sibling, "sibling saw [redacted:pii]");
+            // The parent's own error summary, written after both returned.
+            assert_eq!(LogSink::CallErrorSummary.write_through("step 1: bad email child@b.io"), "step 1: bad email [redacted:pii]");
+            // A composed child resolved in place (no scope of its own) arms the same set.
+            arm(&["phone".to_string()], &json!({"phone": "555-0101"}));
+            assert_eq!(current().keys(), ["email".to_string(), "phone".to_string()]);
+        })
+        .await;
+        // A new top-level call starts empty again.
+        scoped(async { assert!(current().is_empty()) }).await;
     }
 
     #[tokio::test]

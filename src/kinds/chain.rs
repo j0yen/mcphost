@@ -1545,6 +1545,9 @@ async fn dry_run_predecessor(ctx: &CallCtx, tool: &str, args: Value) -> Result<V
         .await
         .map_err(|e| format!("tool lookup failed: {e}"))?
         .ok_or_else(|| format!("no such tool: {tool}"))?;
+    // PRD-mcphost-pii-tagging-and-log-redaction-v2: the predecessor's tagged
+    // values join the dry run's redaction set, as a composed child's do.
+    crate::logsink::arm(&row.pii_args, &args);
     let kind = kinds
         .get(&row.kind)
         .ok_or_else(|| format!("unregistered kind '{}'", row.kind))?;

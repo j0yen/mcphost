@@ -3,8 +3,10 @@
 //! tool, When it sends its tagged argument in a message during
 //! `host.tool.run`, Then no message row holds the raw value: the scope is
 //! armed before the run executes. (The nested-call inheritance of PIIR-RETEST-001
-//! is pinned by the `logsink` unit tests `a_nested_scope_*` and end to end by
-//! `piir_ac16_nested_published_call_redacted`: a chain step naming a published tool.)
+//! is pinned by the `logsink` unit tests `a_nested_scope_*`, and a composed
+//! chain child end to end by `piir_ac16_tagged_chain_child_redacts_untagged_parent`.
+//! A chain's `host.tool_call` step does not dispatch today (`tool_not_found`),
+//! so no end-to-end route re-enters a published call from a chain.)
 
 use crate::piir;
 

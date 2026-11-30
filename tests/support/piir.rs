@@ -54,6 +54,7 @@ pub struct Sinks {
     pub call_error_summary: Vec<String>,
     pub run_error: Vec<String>,
     pub message: Vec<String>,
+    pub trigger_receipt: Vec<String>,
 }
 
 impl Sinks {
@@ -68,13 +69,14 @@ impl Sinks {
         held
     }
 
-    pub fn named(&self) -> [(&'static str, &Vec<String>); 5] {
+    pub fn named(&self) -> [(&'static str, &Vec<String>); 6] {
         [
             ("ToolLog", &self.tool_log),
             ("CallTrace", &self.call_trace),
             ("CallErrorSummary", &self.call_error_summary),
             ("RunError", &self.run_error),
             ("Message", &self.message),
+            ("TriggerReceipt", &self.trigger_receipt),
         ]
     }
 
@@ -127,22 +129,13 @@ impl Fixture {
             .collect()
     }
 
-    /// Publishes a chain `name` that reaches the published tool `child` as a
-    /// NESTED published call: its first step (an `echo` tool, `probe`) only
-    /// declares the chain's `email` input (so the parent can be tagged on it);
-    /// its second is the allowlisted `host.tool_call` verb, which dispatches
-    /// `child` through the handler with the chain's whole input as arguments.
+    /// Publishes a chain `name` whose one step is the published tool `child`
+    /// (a composed child, `kinds::compose_call`), given the chain's `email`.
     pub async fn publish_chain(&self, name: &str, child: &str, pii: Option<Value>) -> Result<Value, RpcError> {
-        self.client
-            .tools_call("host.tool_publish", json!({"name": "probe", "kind": "echo", "spec": {"schema": {"type": "object"}}}))
-            .await?;
         let mut args = json!({
             "name": name,
             "kind": "chain",
-            "spec": {"steps": [
-                {"tool": "probe", "args": {"email": "$.input.email"}},
-                {"tool": "host.tool_call", "args": {"name": child, "args": "$.input"}},
-            ]},
+            "spec": {"steps": [{"tool": child, "args": {"email": "$.input.email"}}]},
         });
         if let Some(pii) = pii {
             args["pii"] = pii;
@@ -223,6 +216,7 @@ impl Fixture {
                 "SELECT body || char(10) || COALESCE(data_json, '') || char(10) || COALESCE(dedupe_key, '') \
                  || char(10) || COALESCE(refused_json, '') || char(10) || COALESCE(in_reply_to, '') FROM messages",
             ),
+            trigger_receipt: col("SELECT output_excerpt FROM trigger_receipts"),
         }
     }
 

@@ -361,7 +361,8 @@
     "CallTrace",
     "CallErrorSummary",
     "RunError",
-    "Message"
+    "Message",
+    "TriggerReceipt"
   ],
   "onboarding": {
     "implicit_signup": {

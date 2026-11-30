@@ -7541,11 +7541,6 @@ impl crate::kinds::HostDispatch for TenantHostStepBridge {
         if let Ok(mut slot) = self.step_tool.lock() {
             *slot = Some(name.to_string());
         }
-        // `HOST_STEPS_ALLOWED` names `host.tool_call` (the alias); the
-        // dispatcher knows only the canonical `host.tool.call`, so a chain's
-        // `host.tool_call` step failed `tool_not_found` and no chain could
-        // reach a nested published call. Dispatch the canonical name.
-        let dispatch_name = crate::tool_aliases::resolve(name).unwrap_or(name);
         self.handler
             .dispatch_tenant_tool(
                 &self.tenant,
@@ -7554,7 +7549,7 @@ impl crate::kinds::HostDispatch for TenantHostStepBridge {
                 &self.calls_auth_method,
                 self.end_user.as_ref(),
                 None,
-                dispatch_name,
+                name,
                 args,
             )
             .await

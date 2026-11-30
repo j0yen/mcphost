@@ -1978,6 +1978,12 @@ async fn compose_dispatch(
             ));
         }
     };
+    // PRD-mcphost-pii-tagging-and-log-redaction-v2 (Sol PIIR-R5-003): the
+    // child's tagged values join the enclosing call's redaction set before
+    // the child runs, and stay there: the child's error and output come back
+    // to the parent, which persists them (its trace, error summary, run
+    // error) after this returns.
+    crate::logsink::arm(&row.pii_args, &args);
     let kind = kinds.get(&row.kind).ok_or_else(|| {
         KindError::Exec(format!(
             "published tool names unregistered kind '{}'",
