@@ -9277,6 +9277,14 @@ impl Db {
     /// `keys = keys U shape` (a key once observed is never removed, capped at
     /// [`OBSERVED_KEYS_CAP`]), `runs_sampled += 1`. One transaction on the
     /// serialized connection, so concurrent runs never lose an update.
+    ///
+    /// PRD-mcphost-pii-tagging-and-log-redaction-v2 (Sol PIIR-R11-001): the
+    /// key names are tool output, and a returned key can be a tagged value
+    /// (`{args["email"]: true}`), so `shape` passes
+    /// [`crate::logsink::LogSink::ObservedOutputs`] first, with the run's set
+    /// read here on its own task (`with_conn` runs the closure on a blocking
+    /// thread). Both callers (`runs::run_one_job_scoped`,
+    /// `kinds::compose_dispatch`) call inside the scope the run armed.
     pub async fn merge_observed_outputs(
         &self,
         tenant_id: i64,
@@ -9284,6 +9292,8 @@ impl Db {
         shape: std::collections::BTreeMap<String, String>,
     ) -> Result<(), AppError> {
         let now = now_unix();
+        let pii = crate::logsink::current();
+        let shape = crate::logsink::LogSink::ObservedOutputs.write_through_names_with(&pii, shape);
         self.with_conn(move |conn| {
             crate::txn::with_tx(conn, crate::txn::TxBehavior::Deferred, |tx| {
                 let prior: Option<String> = tx

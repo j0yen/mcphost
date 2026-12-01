@@ -44,6 +44,10 @@ pub enum LogSink {
     /// `trigger_receipts.output_excerpt`, the cut of a trigger-fired run's
     /// result or error text.
     TriggerReceipt,
+    /// `tools.observed_outputs_json`, the key names (and their JSON types)
+    /// a tool's finished runs returned (Sol PIIR-R11-001): a returned key
+    /// can itself be a tagged value (`{args["email"]: true}`).
+    ObservedOutputs,
 }
 
 impl fmt::Display for LogSink {
@@ -55,6 +59,7 @@ impl fmt::Display for LogSink {
             LogSink::RunError => "RunError",
             LogSink::Message => "Message",
             LogSink::TriggerReceipt => "TriggerReceipt",
+            LogSink::ObservedOutputs => "ObservedOutputs",
         })
     }
 }
@@ -62,13 +67,14 @@ impl fmt::Display for LogSink {
 impl LogSink {
     /// Every variant. `piir_ac07` reads the enum's own source and fails when a
     /// variant is missing here.
-    pub const ALL: [LogSink; 6] = [
+    pub const ALL: [LogSink; 7] = [
         LogSink::ToolLog,
         LogSink::CallTrace,
         LogSink::CallErrorSummary,
         LogSink::RunError,
         LogSink::Message,
         LogSink::TriggerReceipt,
+        LogSink::ObservedOutputs,
     ];
 
     /// The `Display` name of every variant, in declaration order: the list the
@@ -90,6 +96,7 @@ impl LogSink {
             LogSink::RunError => &[("src/db.rs", "finalize_run")],
             LogSink::Message => &[("src/db.rs", "insert_message")],
             LogSink::TriggerReceipt => &[("src/receipts.rs", "insert_trigger_receipt")],
+            LogSink::ObservedOutputs => &[("src/db.rs", "merge_observed_outputs")],
         }
     }
 
@@ -140,6 +147,27 @@ impl LogSink {
             return StoredKey::Raw(key.to_string());
         }
         StoredKey::Digest(digest_key(key))
+    }
+
+    /// [`Self::write_through_with`] for the key names of an observed shape
+    /// (`"<key>"` and `"<key>.<sub>"`, each mapped to a value the names do
+    /// not affect): every name is redacted as stored text, so a tagged value
+    /// in a top-level or a nested name becomes [`REDACTION`] and the rest of
+    /// the name survives (`nested.[redacted:pii]`). Names that redact to the
+    /// same text are one entry, holding the value of the greatest raw name
+    /// among them (the map's order), so the result is deterministic and
+    /// never has more entries than `names`. An untagged set returns `names`
+    /// as given.
+    pub fn write_through_names_with<V>(
+        self,
+        pii: &PiiSet,
+        names: std::collections::BTreeMap<String, V>,
+    ) -> std::collections::BTreeMap<String, V> {
+        let _ = self;
+        if pii.is_empty() {
+            return names;
+        }
+        names.into_iter().map(|(k, v)| (pii.redact(&k), v)).collect()
     }
 
     /// [`Self::write_through_json_with`] with the current call's set.
@@ -1039,6 +1067,51 @@ mod tests {
         assert_eq!(LogSink::Message.write_through_key_with(&set, "plain-key"), StoredKey::Raw("plain-key".to_string()));
         // Sol R9-001: an untagged key that spells a digest stays a raw key.
         assert_eq!(LogSink::Message.write_through_key_with(&PiiSet::default(), &k1), StoredKey::Raw(k1.clone()));
+    }
+
+    /// Sol PIIR-R11-001: an observed shape's names pass the sink; an
+    /// untagged set keeps them as given, a tagged one masks the value inside
+    /// a top-level and a nested name, and names that mask alike are one
+    /// entry, the greatest raw name's.
+    #[test]
+    fn observed_names_are_redacted_deterministically_and_untagged_ones_kept() {
+        use std::collections::BTreeMap;
+        let shape: BTreeMap<String, &str> = [
+            ("a@b.io", "boolean"),
+            ("c@d.io", "string"),
+            ("nested", "object"),
+            ("nested.a@b.io", "number"),
+            ("a%40b.io", "array"),
+            ("plain", "string"),
+        ]
+        .into_iter()
+        .map(|(k, t)| (k.to_string(), t))
+        .collect();
+        let sink = LogSink::ObservedOutputs;
+        assert_eq!(sink.write_through_names_with(&PiiSet::default(), shape.clone()), shape, "an untagged run stores its names as given");
+        let untouched = PiiSet::from_args(&["email".to_string()], &json!({"other": "a@b.io"}));
+        assert_eq!(sink.write_through_names_with(&untouched, shape.clone()), shape, "a tag with no value in the call masks nothing");
+
+        let set = PiiSet::from_args(&["email".to_string()], &json!({"email": ["a@b.io", "c@d.io"]}));
+        let got = sink.write_through_names_with(&set, shape.clone());
+        let want: BTreeMap<String, &str> = [
+            // `a%40b.io` < `a@b.io` < `c@d.io`: the last of them holds the entry.
+            (REDACTION.to_string(), "string"),
+            ("nested".to_string(), "object"),
+            (format!("nested.{REDACTION}"), "number"),
+            ("plain".to_string(), "string"),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(got, want);
+        assert!(got.len() <= shape.len());
+        assert_eq!(sink.write_through_names_with(&set, shape.clone()), got, "the same names give the same entries");
+
+        let mut overflowed = set.clone();
+        overflowed.overflow = true;
+        overflowed.settle(false);
+        let all: Vec<String> = sink.write_through_names_with(&overflowed, shape).into_keys().collect();
+        assert_eq!(all, vec![REDACTION.to_string()], "an overflowed set fails closed to one marked name");
     }
 
     #[test]

@@ -55,6 +55,7 @@ pub struct Sinks {
     pub run_error: Vec<String>,
     pub message: Vec<String>,
     pub trigger_receipt: Vec<String>,
+    pub observed_outputs: Vec<String>,
 }
 
 impl Sinks {
@@ -69,7 +70,7 @@ impl Sinks {
         held
     }
 
-    pub fn named(&self) -> [(&'static str, &Vec<String>); 6] {
+    pub fn named(&self) -> [(&'static str, &Vec<String>); 7] {
         [
             ("ToolLog", &self.tool_log),
             ("CallTrace", &self.call_trace),
@@ -77,6 +78,7 @@ impl Sinks {
             ("RunError", &self.run_error),
             ("Message", &self.message),
             ("TriggerReceipt", &self.trigger_receipt),
+            ("ObservedOutputs", &self.observed_outputs),
         ]
     }
 
@@ -218,6 +220,7 @@ impl Fixture {
                  || char(10) || COALESCE(in_reply_to, '') FROM messages",
             ),
             trigger_receipt: col("SELECT output_excerpt FROM trigger_receipts"),
+            observed_outputs: col("SELECT observed_outputs_json FROM tools WHERE observed_outputs_json IS NOT NULL"),
         }
     }
 

@@ -191,6 +191,8 @@ mod piir_ac16_tagged_chain_child_redacts_untagged_parent;
 mod piir_ac18_test_trace_keeps_a_tagged_predecessors_values;
 #[path = "piir_ac19_placeholder_shaped_output_is_redacted.rs"]
 mod piir_ac19_placeholder_shaped_output_is_redacted;
+#[path = "piir_ac20_observed_output_keys_redacted.rs"]
+mod piir_ac20_observed_output_keys_redacted;
 #[path = "plainenv_ac01_env_reaches_process.rs"]
 mod plainenv_ac01_env_reaches_process;
 #[path = "plainenv_ac02_invalid_names_refused.rs"]

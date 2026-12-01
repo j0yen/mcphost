@@ -676,7 +676,9 @@ fn json_type(v: &Value) -> &'static str {
 /// shape of one run result -- top-level keys of an object result mapped to
 /// their JSON type, plus, for an object-valued key, its own keys one level
 /// down as `"<key>.<sub>"`. Empty for a non-object result. Capped at
-/// [`crate::db::OBSERVED_KEYS_CAP`] keys.
+/// [`crate::db::OBSERVED_KEYS_CAP`] keys. The names are returned as the run
+/// wrote them; [`crate::db::Db::merge_observed_outputs`] stores them through
+/// [`crate::logsink::LogSink::ObservedOutputs`].
 pub fn observed_shape(result: &Value) -> std::collections::BTreeMap<String, &'static str> {
     let mut out = std::collections::BTreeMap::new();
     let Some(map) = result.as_object() else {

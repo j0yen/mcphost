@@ -362,7 +362,8 @@
     "CallErrorSummary",
     "RunError",
     "Message",
-    "TriggerReceipt"
+    "TriggerReceipt",
+    "ObservedOutputs"
   ],
   "onboarding": {
     "implicit_signup": {

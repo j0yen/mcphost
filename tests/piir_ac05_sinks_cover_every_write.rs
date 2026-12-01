@@ -60,7 +60,7 @@ fn fn_body(text: &str, name: &str) -> Option<String> {
 /// Every write into a sink table or column in `files` (`(repo-relative path, text)`).
 fn find_writes(files: &[(String, String)]) -> Vec<Write> {
     // The table a statement writes, then what must hold for it to be a sink write.
-    let stmt = Regex::new(r"(?i)(INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE)\s+(logs|messages|call_traces|calls|runs|trigger_receipts)\b").expect("regex");
+    let stmt = Regex::new(r"(?i)(INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE)\s+(logs|messages|call_traces|calls|runs|trigger_receipts|tools)\b").expect("regex");
     let mut writes = Vec::new();
     for (file, text) in files {
         let lines: Vec<&str> = text.lines().collect();
@@ -75,12 +75,14 @@ fn find_writes(files: &[(String, String)]) -> Vec<Write> {
             let cut = limit.iter().filter_map(|l| upper.find(l)).min().unwrap_or(window.len());
             let head = &window[..cut];
             // The sinks: the four tables take text only by INSERT (an UPDATE of a
-            // dedupe key or a test back-date writes no tool output), the two
-            // columns are checked by name.
+            // dedupe key or a test back-date writes no tool output), the three
+            // columns are checked by name (`tools.observed_outputs_json` holds
+            // the key names a run returned, Sol PIIR-R11-001).
             let is_sink_write = match (verb.starts_with("INSERT"), table.as_str()) {
                 (true, "logs" | "messages" | "call_traces" | "trigger_receipts") => true,
                 (true, "calls") => head.contains("error_summary"),
                 (_, "runs") => head.contains("error_data_json"),
+                (_, "tools") => head.contains("observed_outputs_json"),
                 _ => false,
             };
             if !is_sink_write || file.starts_with("src/logsink.rs") {
@@ -189,4 +191,30 @@ fn piir_sinks_scan_fails_on_a_planted_unlisted_write() {
     ));
     let bad = uncovered(&files);
     assert!(bad.iter().any(|b| b.contains("fn sneaky")), "{bad:?}");
+
+    // Sol PIIR-R11-001: a second writer of a run's observed key names, as an
+    // UPDATE or an INSERT of the tools row, is a sink write too.
+    for (n, stmt) in [
+        "UPDATE tools SET observed_outputs_json = ?1 WHERE tenant_id = ?2 AND name = ?3",
+        "INSERT INTO tools (tenant_id, name, observed_outputs_json) VALUES (?1, ?2, ?3)",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut files = source_tree();
+        files.push((
+            "src/planted_shape.rs".to_string(),
+            format!("fn record_keys_{n}(conn: &Connection) {{\n    conn.execute(\n        \"{stmt}\",\n        params![1, \"t\", \"{{}}\"],\n    )\n}}\n"),
+        ));
+        let bad = uncovered(&files);
+        assert_eq!(bad.len(), 1, "{stmt}: {bad:?}");
+        assert!(bad[0].starts_with("src/planted_shape.rs:3 ") && bad[0].contains(&format!("record_keys_{n}")), "{bad:?}");
+    }
+    // Any other UPDATE of the tools row is not a sink write.
+    let mut files = source_tree();
+    files.push((
+        "src/planted_shape.rs".to_string(),
+        "fn retag(conn: &Connection) {\n    conn.execute(\"UPDATE tools SET tags = ?1 WHERE tenant_id = ?2\", [])\n}\n".to_string(),
+    ));
+    assert!(uncovered(&files).is_empty(), "an UPDATE of tools.tags writes no tool output");
 }
