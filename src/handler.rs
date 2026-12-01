@@ -10866,7 +10866,17 @@ impl McpHostHandler {
     /// PRD-mcphost-publish-visibility-and-tags R4/R5: a passing `host.tool_test`
     /// of the tool's current version stamps `tested_version`, clearing
     /// `stale_test`.
+    ///
+    /// PRD-mcphost-pii-tagging-and-log-redaction-v2: one redaction scope
+    /// around the dry run AND the verdict write after it (`tool_test`'s own
+    /// scope joins this one), so what the dry run armed is still armed when
+    /// `record_test_verdict` stores a verdict the tool set itself. Boxed for
+    /// the stack budget, as `tool_test`.
     async fn tool_test_stamping(&self, tenant: &Tenant, args: Value) -> Result<Value, AppError> {
+        crate::logsink::scoped(Box::pin(self.tool_test_stamping_scoped(tenant, args))).await
+    }
+
+    async fn tool_test_stamping_scoped(&self, tenant: &Tenant, args: Value) -> Result<Value, AppError> {
         let name = args.get("name").and_then(Value::as_str).map(str::to_string);
         let mut out = self.tool_test(tenant, args).await?;
         let verdict = out.get("verdict").and_then(Value::as_str).map(str::to_string);

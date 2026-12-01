@@ -48,6 +48,10 @@ pub enum LogSink {
     /// a tool's finished runs returned (Sol PIIR-R11-001): a returned key
     /// can itself be a tagged value (`{args["email"]: true}`).
     ObservedOutputs,
+    /// `tools.test_verdict`, the verdict of a tool's last `host.tool.test`:
+    /// a kind whose result is the tool's own output (`echo`, `jq`) sets it
+    /// to any text the tool returns as `verdict`, a tagged value included.
+    TestVerdict,
 }
 
 impl fmt::Display for LogSink {
@@ -60,6 +64,7 @@ impl fmt::Display for LogSink {
             LogSink::Message => "Message",
             LogSink::TriggerReceipt => "TriggerReceipt",
             LogSink::ObservedOutputs => "ObservedOutputs",
+            LogSink::TestVerdict => "TestVerdict",
         })
     }
 }
@@ -67,7 +72,7 @@ impl fmt::Display for LogSink {
 impl LogSink {
     /// Every variant. `piir_ac07` reads the enum's own source and fails when a
     /// variant is missing here.
-    pub const ALL: [LogSink; 7] = [
+    pub const ALL: [LogSink; 8] = [
         LogSink::ToolLog,
         LogSink::CallTrace,
         LogSink::CallErrorSummary,
@@ -75,6 +80,7 @@ impl LogSink {
         LogSink::Message,
         LogSink::TriggerReceipt,
         LogSink::ObservedOutputs,
+        LogSink::TestVerdict,
     ];
 
     /// The `Display` name of every variant, in declaration order: the list the
@@ -97,6 +103,7 @@ impl LogSink {
             LogSink::Message => &[("src/db.rs", "insert_message")],
             LogSink::TriggerReceipt => &[("src/receipts.rs", "insert_trigger_receipt")],
             LogSink::ObservedOutputs => &[("src/db.rs", "merge_observed_outputs")],
+            LogSink::TestVerdict => &[("src/db.rs", "record_test_verdict")],
         }
     }
 
@@ -170,11 +177,29 @@ impl LogSink {
         names.into_iter().map(|(k, v)| (pii.redact(&k), v)).collect()
     }
 
+    /// [`Self::write_through_with`] for a stored test verdict: the host's own
+    /// verdict words ([`HOST_VERDICTS`]) are stored as they are, since their
+    /// text is the host's and a tagged value inside one (`will` in
+    /// `will_fail`) must not change what the catalog ranks by; any other
+    /// verdict is text a tool returned and is redacted like any other sink
+    /// text. An untagged set returns `verdict` as given.
+    pub fn write_through_verdict_with(self, pii: &PiiSet, verdict: &str) -> String {
+        if HOST_VERDICTS.contains(&verdict) {
+            return verdict.to_string();
+        }
+        self.write_through_with(pii, verdict)
+    }
+
     /// [`Self::write_through_json_with`] with the current call's set.
     pub fn write_through_json(self, text: &str) -> String {
         self.write_through_json_with(&current(), text)
     }
 }
+
+/// The verdicts the host itself gives a dry run (`handler::tool_test`'s
+/// default `pass`, `chain`'s and the python kind's own): fixed text that
+/// [`LogSink::write_through_verdict_with`] stores unredacted.
+pub const HOST_VERDICTS: [&str; 3] = ["pass", "will_fail", "unverifiable"];
 
 /// How [`LogSink::write_through_key_with`] stores a lookup key: as given, or
 /// as its digest. The two are stored apart (`messages.dedupe_key` and
@@ -1112,6 +1137,32 @@ mod tests {
         overflowed.settle(false);
         let all: Vec<String> = sink.write_through_names_with(&overflowed, shape).into_keys().collect();
         assert_eq!(all, vec![REDACTION.to_string()], "an overflowed set fails closed to one marked name");
+    }
+
+    /// A stored test verdict: a tool-set verdict holding a tagged value is
+    /// redacted, the host's own words are kept even when a tagged value sits
+    /// inside one, and an untagged set stores any verdict as given.
+    #[test]
+    fn a_tool_set_verdict_is_redacted_and_the_host_words_kept() {
+        let sink = LogSink::TestVerdict;
+        let set = PiiSet::from_args(&["email".to_string()], &json!({"email": "a@b.io", "name": "will"}));
+        assert_eq!(sink.write_through_verdict_with(&set, "a@b.io"), REDACTION);
+        assert_eq!(sink.write_through_verdict_with(&set, "bad a%40b.io"), format!("bad {REDACTION}"));
+        assert_eq!(sink.write_through_verdict_with(&set, "flaky"), "flaky", "a verdict holding no tagged value is kept");
+        let names = PiiSet::from_args(&["name".to_string()], &json!({"name": "will"}));
+        for word in HOST_VERDICTS {
+            assert_eq!(sink.write_through_verdict_with(&set, word), word);
+            assert_eq!(sink.write_through_verdict_with(&names, word), word, "a tagged `will` leaves `will_fail` whole");
+        }
+        assert_eq!(sink.write_through_verdict_with(&names, "will"), REDACTION);
+        for v in ["a@b.io", "pass", "anything"] {
+            assert_eq!(sink.write_through_verdict_with(&PiiSet::default(), v), v, "untagged: stored as given");
+        }
+        let mut overflowed = set.clone();
+        overflowed.overflow = true;
+        overflowed.settle(false);
+        assert_eq!(sink.write_through_verdict_with(&overflowed, "c@d.io"), REDACTION, "an overflowed set fails closed");
+        assert_eq!(sink.write_through_verdict_with(&overflowed, "pass"), "pass");
     }
 
     #[test]

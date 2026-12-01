@@ -363,7 +363,8 @@
     "RunError",
     "Message",
     "TriggerReceipt",
-    "ObservedOutputs"
+    "ObservedOutputs",
+    "TestVerdict"
   ],
   "onboarding": {
     "implicit_signup": {

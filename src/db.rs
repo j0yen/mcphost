@@ -9865,7 +9865,16 @@ impl Db {
     /// host-run test returned together with the version it judged, but only
     /// while `version` is still the tool's `current_version` (a republish
     /// that raced the dry run must not be judged by the old version's run).
-    /// The verdict is data: any string the test produced is stored as is.
+    /// The verdict is data: any string the test produced is stored, an
+    /// untagged tool's as is.
+    ///
+    /// PRD-mcphost-pii-tagging-and-log-redaction-v2: a kind whose result is
+    /// the tool's own output (`echo`, `jq`) can set `verdict` to a tagged
+    /// value, so the verdict passes [`crate::logsink::LogSink::TestVerdict`]
+    /// first, with the test's set read here on its own task (`with_conn`
+    /// runs the closure on a blocking thread). The one caller
+    /// (`handler::tool_test_stamping`) calls inside the scope the dry run
+    /// armed.
     pub async fn record_test_verdict(
         &self,
         tenant_id: i64,
@@ -9873,6 +9882,8 @@ impl Db {
         version: i64,
         verdict: String,
     ) -> Result<(), AppError> {
+        let pii = crate::logsink::current();
+        let verdict = crate::logsink::LogSink::TestVerdict.write_through_verdict_with(&pii, &verdict);
         self.with_conn(move |conn| {
             conn.execute(
                 "UPDATE tools SET test_verdict = ?1, test_verdict_version = ?2 \

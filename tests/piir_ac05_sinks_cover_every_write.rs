@@ -75,14 +75,15 @@ fn find_writes(files: &[(String, String)]) -> Vec<Write> {
             let cut = limit.iter().filter_map(|l| upper.find(l)).min().unwrap_or(window.len());
             let head = &window[..cut];
             // The sinks: the four tables take text only by INSERT (an UPDATE of a
-            // dedupe key or a test back-date writes no tool output), the three
+            // dedupe key or a test back-date writes no tool output), the four
             // columns are checked by name (`tools.observed_outputs_json` holds
-            // the key names a run returned, Sol PIIR-R11-001).
+            // the key names a run returned, Sol PIIR-R11-001;
+            // `tools.test_verdict` the verdict a dry run's tool can set).
             let is_sink_write = match (verb.starts_with("INSERT"), table.as_str()) {
                 (true, "logs" | "messages" | "call_traces" | "trigger_receipts") => true,
                 (true, "calls") => head.contains("error_summary"),
                 (_, "runs") => head.contains("error_data_json"),
-                (_, "tools") => head.contains("observed_outputs_json"),
+                (_, "tools") => head.contains("observed_outputs_json") || head.contains("test_verdict"),
                 _ => false,
             };
             if !is_sink_write || file.starts_with("src/logsink.rs") {
@@ -197,6 +198,9 @@ fn piir_sinks_scan_fails_on_a_planted_unlisted_write() {
     for (n, stmt) in [
         "UPDATE tools SET observed_outputs_json = ?1 WHERE tenant_id = ?2 AND name = ?3",
         "INSERT INTO tools (tenant_id, name, observed_outputs_json) VALUES (?1, ?2, ?3)",
+        // A second writer of a dry run's verdict, which the tool can set.
+        "UPDATE tools SET test_verdict = ?1 WHERE tenant_id = ?2 AND name = ?3",
+        "INSERT INTO tools (tenant_id, name, test_verdict) VALUES (?1, ?2, ?3)",
     ]
     .into_iter()
     .enumerate()
