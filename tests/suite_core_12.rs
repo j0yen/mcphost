@@ -25,11 +25,27 @@ mod sjrc;
 mod tcpn;
 #[path = "support/timp.rs"]
 mod timp;
-#[path = "support/tssdk.rs"]
-mod tssdk;
 #[path = "support/vbd_calls.rs"]
 mod vbd_calls;
 
+#[path = "qdiag_ac01_column_typo_fuzzy_covered_hint.rs"]
+mod qdiag_ac01_column_typo_fuzzy_covered_hint;
+#[path = "qdiag_ac02_table_typo_fuzzy_covered_hint.rs"]
+mod qdiag_ac02_table_typo_fuzzy_covered_hint;
+#[path = "qdiag_ac03_zero_row_value_absent_hint_and_latency.rs"]
+mod qdiag_ac03_zero_row_value_absent_hint_and_latency;
+#[path = "qdiag_ac04_successful_nonempty_diagnosis_and_hint_null.rs"]
+mod qdiag_ac04_successful_nonempty_diagnosis_and_hint_null;
+#[path = "qdiag_ac05_query_diagnose_tool_tenant_scoped.rs"]
+mod qdiag_ac05_query_diagnose_tool_tenant_scoped;
+#[path = "qdiag_ac06_query_stats_counts_and_percentiles.rs"]
+mod qdiag_ac06_query_stats_counts_and_percentiles;
+#[path = "qdiag_ac07_description_annotation_offers_candidate.rs"]
+mod qdiag_ac07_description_annotation_offers_candidate;
+#[path = "qdiag_ac08_footprint_columns_est_tokens.rs"]
+mod qdiag_ac08_footprint_columns_est_tokens;
+#[path = "qdiag_ac11_ten_concurrent_refused_queries_all_hinted.rs"]
+mod qdiag_ac11_ten_concurrent_refused_queries_all_hinted;
 #[path = "qsbc_ac01_detection_keys_on_known_names.rs"]
 mod qsbc_ac01_detection_keys_on_known_names;
 #[path = "qsbc_ac02_quickstart_client_cursor.rs"]
@@ -1012,23 +1028,3 @@ mod tsql_ac03_where_less_delete_and_update_refused;
 mod tsql_ac05_quota_and_concurrency;
 #[path = "tsql_ac06_find_by_example.rs"]
 mod tsql_ac06_find_by_example;
-#[path = "tssdk_ac01_no_override_table.rs"]
-mod tssdk_ac01_no_override_table;
-#[path = "tssdk_ac02_build_test_tsc_and_header.rs"]
-mod tssdk_ac02_build_test_tsc_and_header;
-#[path = "tssdk_ac03_invalid_args_rejected_before_fetch.rs"]
-mod tssdk_ac03_invalid_args_rejected_before_fetch;
-#[path = "tssdk_ac04_error_codes_are_typed_errors.rs"]
-mod tssdk_ac04_error_codes_are_typed_errors;
-#[path = "tssdk_ac05_contract_skew_warns_once_or_throws.rs"]
-mod tssdk_ac05_contract_skew_warns_once_or_throws;
-#[path = "tssdk_ac06_ir_parity_with_python_generator.rs"]
-mod tssdk_ac06_ir_parity_with_python_generator;
-#[path = "tssdk_ac07_ci_diff_fails_on_stale_sdk.rs"]
-mod tssdk_ac07_ci_diff_fails_on_stale_sdk;
-#[path = "tssdk_ac08_tool_that_is_a_family_prefix.rs"]
-mod tssdk_ac08_tool_that_is_a_family_prefix;
-#[path = "tsvr_ac01_unknown_column_names_declared.rs"]
-mod tsvr_ac01_unknown_column_names_declared;
-#[path = "tsvr_ac02_type_mismatch_names_accepted_shape.rs"]
-mod tsvr_ac02_type_mismatch_names_accepted_shape;

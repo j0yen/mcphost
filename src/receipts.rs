@@ -83,6 +83,9 @@ fn receipt_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ReceiptRow> {
 impl Db {
     /// Inserts one receipt; returns its id.
     pub async fn insert_trigger_receipt(&self, tenant_id: i64, row: ReceiptRow) -> Result<i64, AppError> {
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 (Sol PIIR-R5-002): the
+        // run's tagged values, read on the run's task before the blocking insert.
+        let output_excerpt = crate::logsink::LogSink::TriggerReceipt.write_through(&row.output_excerpt);
         self.with_conn(move |conn| {
             conn.execute(
                 "INSERT INTO trigger_receipts (tenant_id, trigger_id, tool_name, run_id, source, \
@@ -98,7 +101,7 @@ impl Db {
                     row.duration_ms,
                     row.status,
                     row.error_code,
-                    row.output_excerpt,
+                    output_excerpt,
                     row.cost_calls
                 ],
             )?;
@@ -194,7 +197,9 @@ pub fn excerpt_of(text: &str) -> String {
 
 /// The redacted excerpt of a run's result (or error text): key names that
 /// look like secrets and the tenant's own secret values become `•••`, the
-/// same scrubbing the demo page applies.
+/// same scrubbing the demo page applies; then the run's tagged personal-data
+/// values become `[redacted:pii]` (PRD-mcphost-pii-tagging-and-log-redaction-v2),
+/// on the whole text before the cut, so the cut never leaves a partial value.
 pub async fn redacted_excerpt(state: &AppState, tenant_id: i64, result: &Value) -> String {
     let secrets = crate::demo_page::tenant_secret_values(state, tenant_id).await;
     let redacted = crate::demo_page::redact(result, &secrets);
@@ -202,7 +207,7 @@ pub async fn redacted_excerpt(state: &AppState, tenant_id: i64, result: &Value) 
         Value::String(s) => s.clone(),
         other => other.to_string(),
     };
-    excerpt_of(&text)
+    excerpt_of(&crate::logsink::redact_pii(&text))
 }
 
 /// Which source a finished run's receipt carries, or `None` when the run is
