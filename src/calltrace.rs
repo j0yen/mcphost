@@ -529,7 +529,7 @@ mod tests {
     }
 
     fn pii(args: Value) -> std::sync::Arc<crate::logsink::PiiSet> {
-        let names: Vec<String> = args.as_object().expect("object").keys().cloned().collect();
+        let names: Vec<String> = args.as_object().unwrap_or_else(|| panic!("object")).keys().cloned().collect();
         std::sync::Arc::new(crate::logsink::PiiSet::from_args(&names, &args))
     }
 
@@ -573,7 +573,7 @@ mod tests {
         // the argument it named.
         let set = pii(json!({"word": "ote"}));
         let stored = set.redact_json(r#"{"tool":"ns.t","args":{"note":"x","q":"y"}}"#);
-        let stored: Value = serde_json::from_str(&stored).expect("JSON");
+        let stored: Value = serde_json::from_str(&stored).unwrap_or_else(|e| panic!("JSON: {e}"));
         let mut args = stored["args"].clone();
         assert_eq!(args, json!({"n[redacted:pii]": "x", "q": "y"}), "premise: the key was redacted");
         assert_eq!(unresolved_secret_key(&mut args, &HashMap::new()).as_deref(), Some("n[redacted:pii]"));

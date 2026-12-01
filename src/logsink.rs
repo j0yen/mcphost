@@ -1081,7 +1081,7 @@ mod scrub_tests {
     use serde_json::json;
 
     fn set(args: Value) -> PiiSet {
-        let names: Vec<String> = args.as_object().expect("object").keys().cloned().collect();
+        let names: Vec<String> = args.as_object().unwrap_or_else(|| panic!("object")).keys().cloned().collect();
         PiiSet::from_args(&names, &args)
     }
 
@@ -1171,7 +1171,7 @@ mod json_tests {
     fn json_redaction_keeps_the_document_valid_and_unrelated_fields() {
         let set = PiiSet::from_args(&["n".to_string()], &json!({"n": 123}));
         let out = set.redact_json(r#"{"received":123,"detail":"keep","list":[123,4567]}"#);
-        let v: Value = serde_json::from_str(&out).expect("still parses");
+        let v: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("still parses: {e}"));
         assert_eq!(v["received"], "[redacted:pii]");
         assert_eq!(v["detail"], "keep");
         assert_eq!(v["list"][1], 4567);
@@ -1251,7 +1251,7 @@ mod json_tests {
         assert!(set.is_overflowed() && joined.is_overflowed());
         assert!(set.needles().is_empty(), "an overflowed set holds no needles");
         assert_eq!(line, REDACTION);
-        assert_eq!(serde_json::from_str::<Value>(&doc).expect("still JSON"), json!(REDACTION));
+        assert_eq!(serde_json::from_str::<Value>(&doc).unwrap_or_else(|e| panic!("still JSON: {e}")), json!(REDACTION));
         assert_eq!(joined.redact(""), "");
         assert_eq!(joined.redact(&line), line, "stable");
         // Arming it fails closed for every write in the scope.
@@ -1537,7 +1537,7 @@ mod bound_tests {
             let trace = crate::calltrace::build_trace(&HashMap::new(), "ns.t", &args, None, None);
             let elapsed = started.elapsed();
             assert!(elapsed < Duration::from_secs(20), "took {elapsed:?}");
-            let request: Value = serde_json::from_str(&trace.request_json).expect("JSON");
+            let request: Value = serde_json::from_str(&trace.request_json).unwrap_or_else(|e| panic!("JSON: {e}"));
             assert_eq!(request, json!({"tool": "ns.t", "args": {"t": "***", "u": REDACTION}}));
         })
         .await;
@@ -1576,13 +1576,13 @@ mod bound_tests {
             let (trace, work) = tallied(|| crate::calltrace::build_trace(&HashMap::new(), "ns.t", &args, None, None));
             println!("build_trace: {work} work, budget {budget}");
             assert!(work <= budget, "build_trace: {work} work over a budget of {budget}");
-            let request: Value = serde_json::from_str(&trace.request_json).expect("JSON");
+            let request: Value = serde_json::from_str(&trace.request_json).unwrap_or_else(|e| panic!("JSON: {e}"));
             assert_eq!(request["args"]["_truncated"], json!(true), "{request}");
 
             let (stored, work) = tallied(|| set.redact_json(&doc));
             println!("redact_json: {work} work, budget {budget}");
             assert!(work <= budget, "redact_json: {work} work over a budget of {budget}");
-            let stored: Value = serde_json::from_str(&stored).expect("JSON");
+            let stored: Value = serde_json::from_str(&stored).unwrap_or_else(|e| panic!("JSON: {e}"));
             assert_eq!(stored["e"][tagged - 1], json!(REDACTION));
             assert_eq!(stored["u"], args["u"], "the untagged leaves are kept");
         })
@@ -1630,7 +1630,7 @@ mod bound_tests {
             println!("build_trace: {work} work, budget {budget}");
             assert!(work > objects, "premise: every object key is a counted name probe: {work}");
             assert!(work <= budget, "build_trace: {work} work over a budget of {budget}");
-            let request: Value = serde_json::from_str(&trace.request_json).expect("JSON");
+            let request: Value = serde_json::from_str(&trace.request_json).unwrap_or_else(|e| panic!("JSON: {e}"));
             assert_eq!(request["args"]["_truncated"], json!(true), "{request}");
         })
         .await;
@@ -1697,7 +1697,7 @@ mod bound_tests {
     fn an_overflowed_set_keeps_a_stored_requests_shape_so_replay_refuses() {
         let over = overflowed();
         let sink = LogSink::CallTrace;
-        let parse = |s: String| serde_json::from_str::<Value>(&s).expect("still JSON");
+        let parse = |s: String| serde_json::from_str::<Value>(&s).unwrap_or_else(|e| panic!("still JSON: {e}"));
         let stored = parse(sink.write_through_request_with(&over, r#"{"tool":"ns.t","args":{"e":"***","note":"p1@x.io","n":5}}"#));
         assert_eq!(stored, json!({"tool": "ns.t", "args": {"e": "***", "n": "***", "note": "***"}}));
         let mut replay = stored["args"].clone();
@@ -1720,12 +1720,12 @@ mod bound_tests {
         // still redacted, and a replay of the stored arguments refuses.
         let set = PiiSet::from_args(&["e".to_string()], &json!({"e": ["rgs", "ool"]}));
         let req = r#"{"tool":"ns.tool","args":{"rgs":"rgs x","e":"***"}}"#;
-        let stored: Value = serde_json::from_str(&LogSink::CallTrace.write_through_request_with(&set, req)).expect("JSON");
+        let stored: Value = serde_json::from_str(&LogSink::CallTrace.write_through_request_with(&set, req)).unwrap_or_else(|e| panic!("JSON: {e}"));
         assert_eq!(
             stored,
             json!({"tool": format!("ns.t{REDACTION}"), "args": {REDACTION: format!("{REDACTION} x"), "e": "***"}})
         );
-        let as_column: Value = serde_json::from_str(&set.redact_json(req)).expect("JSON");
+        let as_column: Value = serde_json::from_str(&set.redact_json(req)).unwrap_or_else(|e| panic!("JSON: {e}"));
         assert!(as_column.get("args").is_none(), "premise: a JSON column redacts the key: {as_column}");
         let mut replay = stored["args"].clone();
         assert!(crate::calltrace::unresolved_secret_key(&mut replay, &HashMap::new()).is_some(), "a replay refuses");
