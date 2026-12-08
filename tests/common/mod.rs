@@ -8,6 +8,7 @@
 //! findings.
 #![allow(dead_code)]
 
+pub mod orgx;
 pub mod sypul;
 pub mod tenp;
 pub mod tenx;
@@ -69,11 +70,11 @@ pub fn strip_cargo_injected_env(cmd: &mut std::process::Command) -> &mut std::pr
 }
 
 /// Serializes the tests that read or rewrite the doc files
-/// `scripts/sandbox-api-doc-check.sh` owns: `--write` rewrites them in place
+/// `scripts/generated-docs-check.sh` owns: `--write` rewrites them in place
 /// and a concurrent copy or check can see a half-written file.
 pub static DOC_CHECK_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// A scratch copy of every file `scripts/sandbox-api-doc-check.sh` reads or
+/// A scratch copy of every file `scripts/generated-docs-check.sh` reads or
 /// regenerates, laid out at the same relative paths. A test that needs to run
 /// the script in `--write` mode does it here, never on the repo's own tree: a
 /// `--write` on the real tree is visible, half-finished, to every concurrently
@@ -88,10 +89,12 @@ pub fn doc_check_scratch(label: &str) -> PathBuf {
     ));
     let _guard = DOC_CHECK_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for rel in [
-        "scripts/sandbox-api-doc-check.sh",
+        "scripts/generated-docs-check.sh",
         "scripts/host-tools-doc-check.sh",
         // the script also checks the generated signup argument block.
         "scripts/signup-args-doc-check.sh",
+        // PRD-mcphost-plugin-skill-generated-from-registry: the plugin skill's generated sections.
+        "scripts/skill-gen-check.sh",
         "www/skill.md",
         "scripts/protocol-frames-check.sh",
         "src/protocol/frames.rs",
@@ -807,6 +810,11 @@ pub struct TestServer {
     pub state: Arc<AppState>,
 }
 
+tokio::task_local! {
+    /// Set by `TestServer::start_without_executor` for the duration of its start.
+    static SKIP_EXECUTOR: bool;
+}
+
 impl TestServer {
     /// PRD-mcphost-data-quota-in-every-response: a server over
     /// [`bare_app_state`] whose plan catalog `mutate` edits first -- the
@@ -901,6 +909,14 @@ impl TestServer {
         });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         Self { base_url: format!("http://{addr}"), data_dir, state }
+    }
+
+    /// Like [`Self::start`] but without `runs::spawn_executor`, so a queued
+    /// run stays open (no lease, no terminal write, no run-bound key
+    /// revocation). Scoped to this call's task via a task-local, so
+    /// concurrent tests in the same binary keep the executor.
+    pub async fn start_without_executor() -> Self {
+        SKIP_EXECUTOR.scope(true, Self::start()).await
     }
 
     /// Start a server with the standard test admin key.
@@ -1606,7 +1622,10 @@ impl TestServer {
         // executor too, same as production -- a test that publishes a
         // python tool and calls it with `async: true` sees it actually
         // execute, not just sit `queued` forever.
-        mcphost::runs::spawn_executor((*state).clone());
+        // Skipped only inside `start_without_executor`'s task-local scope.
+        if !SKIP_EXECUTOR.try_with(|skip| *skip).unwrap_or(false) {
+            mcphost::runs::spawn_executor((*state).clone());
+        }
         // PRD-mcphost-schedules: same for the scheduler tick -- a test can
         // also call `mcphost::triggers::tick_once` directly for a
         // deterministic single tick instead of waiting on this loop's own

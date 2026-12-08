@@ -107,7 +107,7 @@
       "a": "A host-side queue with counts, pacing and pause makes the batch durable, which only the host can provide."
     }
   ],
-  "created_at": "2026-11-12T00:00:00Z",
+  "created_at": "2026-11-13T00:00:00Z",
   "ambiguities_resolved": [
     {
       "question": "Does an item run under the consumer tool's budget or a queue-level override?",

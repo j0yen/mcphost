@@ -1989,6 +1989,14 @@
       "AC3": "tests/kdr_ac03_check_names_stale_block.rs",
       "AC4": "tests/kdr_ac04_page_set_matches_registry.rs"
     },
+    "kdrb": {
+      "_prd": "PRD-mcphost-kind-docs-from-registry-b-v2.md (test_prefix: kdrb)",
+      "AC1": "tests/kdrb_ac01_sandbox_api_block_from_registry.rs",
+      "AC2": "tests/kdrb_ac02_retired_scripts_gone.rs",
+      "AC3": "tests/kdrb_ac03_quickstart_names_its_page.rs",
+      "AC5": "tests/kdrb_ac05_planted_drift_names_its_file.rs",
+      "AC6": "tests/kdrb_ac06_kind_error_codes_on_their_page.rs"
+    },
     "ctrs": {
       "_prd": "PRD-mcphost-contract-suite-generated.md (test_prefix: ctrs)",
       "AC1": "tests/ctrs_ac01_marked_files_live_in_contract_suites.rs",
@@ -2701,7 +2709,7 @@
       "AC5": "tests/tenp_ac05_grace_clock_report_first_and_bounded_vacuum.rs",
       "AC6": "tests/tenp_ac06_dry_run_report_funnel_count_and_contract_keys.rs",
       "AC7": "tests/tenp_ac07_class_matrix_off_switches_and_namespace_reservation.rs",
-      "AC8": "deferred: Live (prod; evidence: AC 8 command in \u00a7 Live evidence commands showing true and jq_rc=0)"
+      "AC8": "deferred: Live (prod; evidence: AC 8 command in § Live evidence commands showing true and jq_rc=0)"
     },
     "outcov": {
       "_prd": "PRD-mcphost-outsch-ac01-coverage-diagnosable.md (test_prefix: outcov, qprim)",
@@ -2713,6 +2721,70 @@
       "AC6": "tests/outcov_ac06_pause_drain_delete_and_prune.rs",
       "AC7": "tests/outcov_ac07_isolation_and_error_codes.rs",
       "AC8": "deferred: Live (prod; evidence: MCPHOST_LIVE=1 MCPHOST_URL=https://mcphost.dev cargo test --test qprim_ac08_live_prod_push_20_drains)"
+    },
+    "rszb": {
+      "_prd": "PRD-mcphost-response-size-budget-explicit-v2.md (test_prefix: rszb)",
+      "AC1": "tests/rszb_ac01_one_truncation_struct.rs",
+      "AC2": "tests/rszb_ac02_every_paged_verb_walks_within_budget.rs",
+      "AC3": "tests/rszb_ac03_plan_field_in_quickstart_and_docs.rs",
+      "AC4": "tests/rszb_ac04_wall_refuses_and_unpaged_stays_whole.rs",
+      "AC5": "tests/rszb_ac05_table_query_offset_walk.rs",
+      "AC6": "deferred: Live (prod; evidence: MCPHOST_LIVE=1 MCPHOST_URL=https://mcphost.dev cargo test --test rszb_ac06_live_prod_quickstart_budget)"
+    },
+    "orgx": {
+      "_prd": "PRD-mcphost-org-export-and-offboard-v2.md (test_prefix: orgx)",
+      "AC1": "tests/orgx_ac01_one_bundle_holds_every_members_own_archive.rs",
+      "AC2": "tests/orgx_ac02_disabled_reasons_one_source.rs",
+      "AC3": "tests/orgx_ac03_member_gets_not_owner_and_nothing_is_written.rs",
+      "AC4": "tests/orgx_ac04_offboard_needs_the_org_name_and_darkens_every_key.rs",
+      "AC5": "tests/orgx_ac05_restore_undoes_an_offboard_at_any_age.rs",
+      "AC6": "tests/orgx_ac06_exported_tools_republish_to_the_same_hashes.rs",
+      "AC7": "tests/orgx_ac07_duplicate_org_export_answers_like_host_export.rs",
+      "AC8": "deferred -- operator-provisioned: live curl of prod llms.txt after deploy."
+    },
+    "slopg": {
+      "_prd": "PRD-mcphost-slo-targets-on-status.md (test_prefix: slopg)",
+      "AC1": "tests/slopg_ac01_slo_block_measured_against_target.rs",
+      "AC2": "tests/slopg_ac02_under_twenty_samples_is_null.rs",
+      "AC3": "tests/slopg_ac03_availability_from_status_daily.rs",
+      "AC4": "tests/slopg_ac04_slo_keys_drift_status_html_and_llms_txt.rs",
+      "AC5": "tests/slopg_ac05_error_rate_counts_host_faults_only.rs",
+      "AC6": "tests/slopg_ac06_slo_daily_rows_by_key.rs",
+      "AC7": "tests/slopg_ac07_slo_block_under_50ms_at_100k_calls.rs",
+      "AC8": "deferred: Live (prod; evidence: curl -s https://mcphost.dev/status.json | jq -e '.slo.availability_30d.target, .slo.tool_call_p95_ms_24h.window_secs, (.slo.error_rate_24h | keys)')"
+    },
+    "skgn": {
+      "_prd": "PRD-mcphost-plugin-skill-generated-from-registry.md (test_prefix: skgn)",
+      "AC1": "tests/skgn_ac01_verbs_one_line_per_family.rs",
+      "AC2": "tests/skgn_ac02_check_names_hand_edited_line.rs",
+      "AC3": "tests/skgn_ac03_drift_test_fails_on_new_verb.rs",
+      "AC4": "tests/skgn_ac04_errors_from_registry_and_remedy_verbs.rs",
+      "AC5": "tests/skgn_ac05_limits_equal_plan_ceilings.rs",
+      "AC6": "tests/skgn_ac06_devloop_omits_absent_verbs.rs",
+      "AC7": "tests/skgn_ac07_url_renders_from_tools_list.rs",
+      "AC8": "deferred: Live (prod; evidence: that command's exit code and empty stdout)"
+    },
+    "orgs": {
+      "_prd": "PRD-mcphost-org-shared-tools-namespace-v2.md (test_prefix: orgs)",
+      "AC1": "tests/orgs_ac01_org_tool_runs_under_owner_caller_recorded.rs",
+      "AC2": "tests/orgs_ac02_visibility_org_in_the_one_shareable_enum.rs",
+      "AC3": "tests/orgs_ac03_member_tools_list_holds_org_names.rs",
+      "AC4": "tests/orgs_ac04_share_as_org_outside_any_org_needs_an_org.rs",
+      "AC5": "tests/orgs_ac05_removed_member_loses_org_tools_at_once.rs",
+      "AC6": "tests/orgs_ac06_org_share_counts_against_shared_tools_max.rs",
+      "AC7": "tests/orgs_ac07_org_tool_name_taken.rs",
+      "AC8": "deferred: Live (prod; evidence: curl -s https://mcphost.dev/llms.txt | grep -cE 'host\\.org\\.tools|visibility=\"org\"' >= 2); operator-provisioned, and host.org.tools (R6) is not built by this attempt"
+    },
+    "tsql": {
+      "_prd": "PRD-mcphost-table-sql-exec-and-grammar.md (test_prefix: tsql)",
+      "AC1": "tests/tsql_ac01_exec_refuses_escape_statements.rs",
+      "AC2": "tests/tsql_ac02_update_one_row_dry_run_and_append_after.rs",
+      "AC3": "tests/tsql_ac03_where_less_delete_and_update_refused.rs",
+      "AC4": "tests/tsql_ac04_refusal_carries_position_and_generated_grammar.rs",
+      "AC5": "tests/tsql_ac05_quota_and_concurrency.rs",
+      "AC6": "tests/tsql_ac06_find_by_example.rs",
+      "AC7": "tests/tsql_ac07_python_exec.rs",
+      "AC8": "deferred: Live (prod; evidence: examples/database-in-a-minute/proof.sh --exec-check, a mode this PRD adds; key read from the tenant env file, never printed)"
     }
   }
 }

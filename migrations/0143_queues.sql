@@ -1,6 +1,6 @@
 -- compat: previous -- two wholly new tables and their indexes; no existing table or column is altered, and an
 -- old release never queries them (PRD-mcphost-migration-safety requirement 4).
--- mcphost 0141_queues: PRD-mcphost-queue-primitive-v2 R1.
+-- mcphost 0143_queues: PRD-mcphost-queue-primitive-v2 R1.
 --
 -- `queues` is one tenant's named batch container; `queue_items` is one pushed item, which the dispatcher
 -- turns into an ordinary `runs` row with `trigger = 'queue'` (`runs` gains no column). `state` holds a

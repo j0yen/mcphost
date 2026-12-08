@@ -9,6 +9,8 @@
 mod common;
 #[path = "support/busyaudit.rs"]
 mod busyaudit;
+#[path = "support/execw.rs"]
+mod execw;
 #[path = "support/fake_as.rs"]
 mod fake_as;
 #[path = "support/mrefu.rs"]
@@ -764,6 +766,28 @@ mod orgmb_ac01_owner_removes_member;
 mod orgmb_ac02_concurrent_create_one_winner;
 #[path = "orgmb_ac03_llms_txt_and_quickstart_name_org_verbs.rs"]
 mod orgmb_ac03_llms_txt_and_quickstart_name_org_verbs;
+#[path = "orgs_ac01_org_tool_runs_under_owner_caller_recorded.rs"]
+mod orgs_ac01_org_tool_runs_under_owner_caller_recorded;
+#[path = "orgs_ac03_member_tools_list_holds_org_names.rs"]
+mod orgs_ac03_member_tools_list_holds_org_names;
+#[path = "orgs_ac04_share_as_org_outside_any_org_needs_an_org.rs"]
+mod orgs_ac04_share_as_org_outside_any_org_needs_an_org;
+#[path = "orgs_ac05_removed_member_loses_org_tools_at_once.rs"]
+mod orgs_ac05_removed_member_loses_org_tools_at_once;
+#[path = "orgs_ac06_org_share_counts_against_shared_tools_max.rs"]
+mod orgs_ac06_org_share_counts_against_shared_tools_max;
+#[path = "orgs_ac07_org_tool_name_taken.rs"]
+mod orgs_ac07_org_tool_name_taken;
+#[path = "orgx_ac01_one_bundle_holds_every_members_own_archive.rs"]
+mod orgx_ac01_one_bundle_holds_every_members_own_archive;
+#[path = "orgx_ac03_member_gets_not_owner_and_nothing_is_written.rs"]
+mod orgx_ac03_member_gets_not_owner_and_nothing_is_written;
+#[path = "orgx_ac04_offboard_needs_the_org_name_and_darkens_every_key.rs"]
+mod orgx_ac04_offboard_needs_the_org_name_and_darkens_every_key;
+#[path = "orgx_ac06_exported_tools_republish_to_the_same_hashes.rs"]
+mod orgx_ac06_exported_tools_republish_to_the_same_hashes;
+#[path = "orgx_ac07_duplicate_org_export_answers_like_host_export.rs"]
+mod orgx_ac07_duplicate_org_export_answers_like_host_export;
 #[path = "oschv_ac01_opaque_pointers_resolve.rs"]
 mod oschv_ac01_opaque_pointers_resolve;
 #[path = "oschv_ac02_chain_step_array_result_validates.rs"]
