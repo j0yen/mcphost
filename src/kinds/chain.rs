@@ -676,7 +676,9 @@ fn json_type(v: &Value) -> &'static str {
 /// shape of one run result -- top-level keys of an object result mapped to
 /// their JSON type, plus, for an object-valued key, its own keys one level
 /// down as `"<key>.<sub>"`. Empty for a non-object result. Capped at
-/// [`crate::db::OBSERVED_KEYS_CAP`] keys.
+/// [`crate::db::OBSERVED_KEYS_CAP`] keys. The names are returned as the run
+/// wrote them; [`crate::db::Db::merge_observed_outputs`] stores them through
+/// [`crate::logsink::LogSink::ObservedOutputs`].
 pub fn observed_shape(result: &Value) -> std::collections::BTreeMap<String, &'static str> {
     let mut out = std::collections::BTreeMap::new();
     let Some(map) = result.as_object() else {
@@ -1545,6 +1547,9 @@ async fn dry_run_predecessor(ctx: &CallCtx, tool: &str, args: Value) -> Result<V
         .await
         .map_err(|e| format!("tool lookup failed: {e}"))?
         .ok_or_else(|| format!("no such tool: {tool}"))?;
+    // PRD-mcphost-pii-tagging-and-log-redaction-v2: the predecessor's tagged
+    // values join the dry run's redaction set, as a composed child's do.
+    crate::logsink::arm(&row.pii_args, &args);
     let kind = kinds
         .get(&row.kind)
         .ok_or_else(|| format!("unregistered kind '{}'", row.kind))?;
