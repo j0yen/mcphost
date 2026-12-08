@@ -230,7 +230,7 @@ fn read_outsch_dir(dir: &Path, out: &mut std::collections::BTreeMap<String, Vec<
 /// Rows per tool from the committed corpus alone (`fixture_dir`). The verdict
 /// of a test that counts or ratios rows reads this: it is the same in every
 /// shard and locally, whatever `target/outsch` holds.
-pub fn outsch_committed_rows(fixture_dir: &Path) -> std::collections::BTreeMap<String, Vec<Value>> {
+pub fn outsch_committed_rows_in(fixture_dir: &Path) -> std::collections::BTreeMap<String, Vec<Value>> {
     let mut out = std::collections::BTreeMap::new();
     read_outsch_dir(fixture_dir, &mut out);
     out
@@ -239,11 +239,36 @@ pub fn outsch_committed_rows(fixture_dir: &Path) -> std::collections::BTreeMap<S
 /// Rows per tool: the committed corpus plus whatever this target dir's harness
 /// recorded in `capture_dir`. For checking rows against their schema only: a
 /// count taken from it depends on which tests ran before it.
-pub fn outsch_rows(fixture_dir: &Path, capture_dir: &Path) -> std::collections::BTreeMap<String, Vec<Value>> {
+pub fn outsch_rows_in(fixture_dir: &Path, capture_dir: &Path) -> std::collections::BTreeMap<String, Vec<Value>> {
     let mut out = std::collections::BTreeMap::new();
     read_outsch_dir(fixture_dir, &mut out);
     read_outsch_dir(capture_dir, &mut out);
     out
+}
+
+/// [`outsch_committed_rows_in`] over [`outsch_fixture_dir`].
+pub fn outsch_committed_rows() -> std::collections::BTreeMap<String, Vec<Value>> {
+    outsch_committed_rows_in(&outsch_fixture_dir())
+}
+
+/// [`outsch_rows_in`] over [`outsch_fixture_dir`] and [`outsch_capture_dir`].
+/// Validation only: a count taken from it depends on which suites ran before it.
+pub fn outsch_rows() -> std::collections::BTreeMap<String, Vec<Value>> {
+    outsch_rows_in(&outsch_fixture_dir(), &outsch_capture_dir())
+}
+
+/// The coverage verdict without the `GAPS.txt` register: `Ok(summary)` when
+/// `rows` cover at least 80 % of `tools` (`covered * 10 >= registered * 8`).
+/// Both texts start with `covered/registered` and name every uncovered tool,
+/// sorted, so a truncated CI excerpt still shows the counts and the first names.
+pub fn outsch_coverage_report(tools: &[&str], rows: &std::collections::BTreeMap<String, Vec<Value>>) -> Result<String, String> {
+    let mut uncovered: Vec<&str> = tools.iter().copied().filter(|t| rows.get(*t).is_none_or(Vec::is_empty)).collect();
+    uncovered.sort_unstable();
+    let registered = tools.len();
+    let covered = registered - uncovered.len();
+    let needed = (registered * 8).div_ceil(10);
+    let text = format!("{covered}/{registered} registered tools covered by committed fixtures (need {needed}); uncovered: {uncovered:?}");
+    if covered * 10 >= registered * 8 { Ok(text) } else { Err(format!("{text}; under 80 %")) }
 }
 
 /// The `GAPS.txt` register: one `<tool> <reason>` per line, tool = first token,

@@ -93,7 +93,7 @@ fn outcov_ac01a_gaps_txt_beside_the_fixtures_is_never_a_row() {
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("GAPS.txt"), "host.x some reason\n").unwrap();
     std::fs::write(dir.join("host.y.jsonl"), "{\"ok\":true}\n\n{\"ok\":false}\n").unwrap();
-    let committed = common::outsch_committed_rows(&dir);
+    let committed = common::outsch_committed_rows_in(&dir);
     let keys: Vec<&String> = committed.keys().collect();
     assert_eq!(keys, ["host.y"], "only *.jsonl files are rows");
     assert_eq!(committed["host.y"].len(), 2);
