@@ -1,6 +1,6 @@
 -- compat: previous -- two additive nullable columns on an existing table and one
 -- index; an old release never selects the columns and every old row reads NULL.
--- mcphost 0141_calls_args_session: PRD-mcphost-session-journal-v2 R1.
+-- mcphost 0143_calls_args_session: PRD-mcphost-session-journal-v2 R1.
 --
 -- `calls.args_sha256` is the sha256 (hex) of a published-tool call's masked,
 -- canonical arguments (`idempotency::args_sha256` over `Redactor` output);
