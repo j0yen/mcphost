@@ -1,0 +1,3 @@
+{"sessions":[{"calls":2,"failed":0,"first_ts":"2026-12-09T02:16:03Z","last_ts":"2026-12-09T02:16:03Z","ok":2,"session_id":"sess-three","tools":["roll_echo"]},{"calls":6,"failed":2,"first_ts":"2026-12-09T02:16:03Z","last_ts":"2026-12-09T02:16:03Z","ok":4,"session_id":"sess-two","tools":["roll_echo"]},{"calls":4,"failed":0,"first_ts":"2026-12-09T02:16:03Z","last_ts":"2026-12-09T02:16:03Z","ok":4,"session_id":"sess-one","tools":["roll_echo"]}]}
+{"sessions":[{"calls":2,"failed":0,"first_ts":"2026-12-09T02:16:03Z","last_ts":"2026-12-09T02:16:03Z","ok":2,"session_id":"sess-three","tools":["roll_echo"]}]}
+{"sessions":[]}
