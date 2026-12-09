@@ -387,6 +387,7 @@ Every tenant-scoped table that no archive class carries, and why; `manifest.json
 | `table_graphs` | derived from archived data, rebuilt on demand |
 | `table_models` | derived from archived data, rebuilt on demand |
 | `tasks` | tenant-held, not yet archived |
+| `template_objects` | tenant-held, not yet archived |
 | `tenant_clients` | credential or secret material, never exported |
 | `tenant_end_user_activity` | host-internal operational record |
 | `tenant_keys` | credential or secret material, never exported |
