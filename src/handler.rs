@@ -9362,7 +9362,7 @@ impl McpHostHandler {
     // shape (same-tenant vs. cross-tenant); splitting it would just move
     // the same inputs into a struct with one constructor per call site.
     #[allow(clippy::too_many_arguments)]
-    async fn call_published_tool(
+    async fn call_published_tool_celled(
         &self,
         tenant: &Tenant,
         local_name: &str,
@@ -9375,9 +9375,9 @@ impl McpHostHandler {
         token_scope: Option<&str>,
     ) -> Result<Value, AppError> {
         // PRD-mcphost-session-journal-v2 R4: one fingerprint cell per
-        // dispatch; `call_published_tool_inner` fills it once the arguments
+        // dispatch; `call_published_tool` fills it once the arguments
         // and the tenant's secrets are in scope.
-        crate::calllog::with_args_cell(Box::pin(self.call_published_tool_inner(
+        crate::calllog::with_args_cell(Box::pin(self.call_published_tool(
             tenant,
             local_name,
             args,
@@ -9393,7 +9393,7 @@ impl McpHostHandler {
 
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
-    async fn call_published_tool_inner(
+    async fn call_published_tool(
         &self,
         tenant: &Tenant,
         local_name: &str,
@@ -11777,7 +11777,7 @@ impl McpHostHandler {
                 .upsert_tool(tenant.id, echo_name.clone(), "http".into(), echo_spec, versions_max, vec![])
                 .await?;
             let echo_result = self
-                .call_published_tool(tenant, &echo_name, json!({}), false, None, None, end_user, auth_method, None)
+                .call_published_tool_celled(tenant, &echo_name, json!({}), false, None, None, end_user, auth_method, None)
                 .await;
             let echo = match &echo_result {
                 Err(e) if e.code() == "secret_leak_blocked" => "blocked",
@@ -11794,7 +11794,7 @@ impl McpHostHandler {
                     .upsert_tool(tenant.id, egress_name.clone(), "http".into(), egress_spec, versions_max, vec![])
                     .await?;
                 match self
-                    .call_published_tool(tenant, &egress_name, json!({}), false, None, None, end_user, auth_method, None)
+                    .call_published_tool_celled(tenant, &egress_name, json!({}), false, None, None, end_user, auth_method, None)
                     .await
                 {
                     Err(e) if e.code() == "secret_leak_blocked" => "blocked",
@@ -11927,7 +11927,7 @@ impl McpHostHandler {
                 if is_async {
                     crate::runs::enqueue(&self.state, tenant, local, dispatch_args, end_user, budget_arg).await
                 } else {
-                    self.call_published_tool(tenant, local, dispatch_args, false, None, version, end_user, auth_method, None)
+                    self.call_published_tool_celled(tenant, local, dispatch_args, false, None, version, end_user, auth_method, None)
                         .await
                 }
             }
@@ -11943,7 +11943,7 @@ impl McpHostHandler {
                 if is_async {
                     crate::runs::enqueue(&self.state, tenant, &name, dispatch_args, end_user, budget_arg).await
                 } else {
-                    self.call_published_tool(tenant, &name, dispatch_args, false, None, version, end_user, auth_method, None)
+                    self.call_published_tool_celled(tenant, &name, dispatch_args, false, None, version, end_user, auth_method, None)
                         .await
                 }
             }
@@ -12229,7 +12229,7 @@ impl McpHostHandler {
         let (owner, _row) =
             crate::sharing::resolve_shared_tool(&self.state, caller, owner_ns, local_name, crate::sharing::ShareScope::Call).await?;
 
-        self.call_published_tool(
+        self.call_published_tool_celled(
             &owner,
             local_name,
             args,

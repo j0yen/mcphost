@@ -265,7 +265,7 @@ impl McpHostHandler {
         auth_method: &'a str,
         token_scope: Option<&'a str>,
     ) -> Boxed<'a, Result<Value, AppError>> {
-        Box::pin(self.call_published_tool(
+        Box::pin(self.call_published_tool_celled(
             tenant,
             local_name,
             args,
