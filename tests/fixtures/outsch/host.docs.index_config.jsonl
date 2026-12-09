@@ -1,1 +1,2 @@
 {"data":{"quota":{"docs_bytes_max":{"limit":52428800,"remaining":52428799,"used":1},"docs_chunks_max":{"limit":10000,"remaining":9999,"used":1},"docs_max":{"limit":200,"remaining":199,"used":1}}},"provider":"none","rebuilding":true}
+{"data":{"quota":{"docs_bytes_max":{"limit":52428800,"remaining":52428800,"used":0},"docs_chunks_max":{"limit":10000,"remaining":10000,"used":0},"docs_max":{"limit":200,"remaining":200,"used":0}}},"provider":"none","rebuilding":true}

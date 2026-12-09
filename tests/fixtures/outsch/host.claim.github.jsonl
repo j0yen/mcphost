@@ -1,1 +1,2 @@
 {"authorize_url":"https://github.com/login/oauth/authorize?client_id=cid%2Downv&redirect_uri=http%3A%2F%2F127%2E0%2E0%2E1%3A36181%2Fclaim%2Fgithub%2Fcallback&state=2ad4ec9bb61c1c18d282888f66efd5aca84993d1ed683dd4f667a65ebd2328bd&allow_signup=false","expires_in":600,"method":"github"}
+{"authorize_url":"https://github.com/login/oauth/authorize?client_id=cid%2Downv&redirect_uri=http%3A%2F%2F127%2E0%2E0%2E1%3A40747%2Fclaim%2Fgithub%2Fcallback&state=777ee5011d6e575312588585f7ddd61e365b166258e75c1fe2a16c76653d41f2&allow_signup=false","expires_in":600,"method":"github"}
