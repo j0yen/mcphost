@@ -382,6 +382,7 @@ Every tenant-scoped table that no archive class carries, and why; `manifest.json
 | `orgs` | tenant-held, not yet archived |
 | `owner_dns_challenges` | credential or secret material, never exported |
 | `owner_github_states` | credential or secret material, never exported |
+| `queues` | tenant-held, not yet archived |
 | `recipe_uses` | host-internal operational record |
 | `registry_documents` | tenant-held, not yet archived |
 | `row_policies` | tenant-held, not yet archived |
