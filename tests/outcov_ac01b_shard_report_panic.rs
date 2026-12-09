@@ -5,7 +5,7 @@
 //! panic text the FAILED line stands alone.
 
 use std::path::PathBuf;
-use std::process::Command;
+use crate::execw;
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -25,7 +25,7 @@ fn report(tag: &str, log_text: &str) -> Run {
     let summary = dir.join("summary.md");
     std::fs::write(&log, log_text).unwrap();
     std::fs::write(&summary, "").unwrap();
-    let out = Command::new(root().join("scripts/ci-shard-report.sh"))
+    let out = execw::script(&root().join("scripts/ci-shard-report.sh"))
         .args(["core", "4", "5", "90", "100"])
         .arg(&log)
         .arg("101")

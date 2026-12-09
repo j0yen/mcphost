@@ -64,6 +64,8 @@ mod qprim_ac06_delete_and_prune;
 mod qprim_ac07_isolation_and_error_codes;
 #[path = "qprim_ac08_live_prod_push_20_drains.rs"]
 mod qprim_ac08_live_prod_push_20_drains;
+#[path = "qprim_ac09_claim_settles_ended_items_before_counting.rs"]
+mod qprim_ac09_claim_settles_ended_items_before_counting;
 #[path = "qsbc_ac01_detection_keys_on_known_names.rs"]
 mod qsbc_ac01_detection_keys_on_known_names;
 #[path = "qsbc_ac02_quickstart_client_cursor.rs"]

@@ -969,6 +969,7 @@ pub const EXPORT_EXCLUSIONS: &[(&str, Exclusion)] = &[
     ("orgs", Exclusion::NotYetArchived),
     ("owner_dns_challenges", Exclusion::SecretMaterial),
     ("owner_github_states", Exclusion::SecretMaterial),
+    ("queues", Exclusion::NotYetArchived),
     ("recipe_uses", Exclusion::HostInternal),
     ("registry_documents", Exclusion::NotYetArchived),
     ("row_policies", Exclusion::NotYetArchived),

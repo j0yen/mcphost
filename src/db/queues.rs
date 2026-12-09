@@ -121,6 +121,25 @@ pub struct QueueRun {
     pub deadline_s: i64,
 }
 
+/// Items whose run ended settle to `done`/`failed` (`last_error` is the run's
+/// `error_class`), for every queue (`queue_id` `None`) or one. The claim runs it
+/// for its own queue inside its transaction, so an item that finished after the
+/// tick's reconcile is never counted `running` beside the item that reuses its slot.
+fn settle_ended_items(conn: &rusqlite::Connection, now_ms: i64, terminal: &str, queue_id: Option<i64>) -> rusqlite::Result<usize> {
+    conn.execute(
+        &format!(
+            "UPDATE queue_items SET \
+               status = CASE WHEN r.status = '{done}' THEN 'done' ELSE 'failed' END, \
+               last_error = CASE WHEN r.status = '{done}' THEN NULL ELSE COALESCE(r.error_class, r.status) END, \
+               ended_at_ms = ?1 \
+             FROM runs r WHERE queue_items.run_id = r.id AND queue_items.status = 'running' AND r.status IN ({terminal}) \
+               AND (?2 IS NULL OR queue_items.queue_id = ?2)",
+            done = RunStatus::Done.as_str(),
+        ),
+        params![now_ms, queue_id],
+    )
+}
+
 /// Runs `f` as one transaction (a nested savepoint inside the dry-run scope): all
 /// of its writes land or none do.
 fn atomic<T>(conn: &Connection, f: impl FnOnce(&Connection) -> Result<T, AppError>) -> Result<T, AppError> {
@@ -398,17 +417,7 @@ impl Db {
         let now_ms = crate::state::now_unix_ms();
         let terminal = run_status_list(RunStatus::is_terminal);
         self.with_conn(move |conn| {
-            let ended = conn.execute(
-                &format!(
-                    "UPDATE queue_items SET \
-                       status = CASE WHEN r.status = '{done}' THEN 'done' ELSE 'failed' END, \
-                       last_error = CASE WHEN r.status = '{done}' THEN NULL ELSE COALESCE(r.error_class, r.status) END, \
-                       ended_at_ms = ?1 \
-                     FROM runs r WHERE queue_items.run_id = r.id AND queue_items.status = 'running' AND r.status IN ({terminal})",
-                    done = RunStatus::Done.as_str(),
-                ),
-                params![now_ms],
-            )?;
+            let ended = settle_ended_items(conn, now_ms, &terminal, None)?;
             let orphaned = conn.execute(
                 "UPDATE queue_items SET status = 'pending', run_id = NULL, attempts = 0 \
                  WHERE status = 'running' AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.id = queue_items.run_id)",
@@ -450,6 +459,8 @@ impl Db {
     /// `running` without its run row, and neither cap can be passed by a race.
     pub async fn queue_claim_and_start(&self, item_id: i64, queue: QueueRow, jobs_concurrent: i64, run: QueueRun) -> Result<Claim, AppError> {
         let in_flight = run_status_list(|s| matches!(s, RunStatus::Queued | RunStatus::Running));
+        let terminal = run_status_list(RunStatus::is_terminal);
+        let now_ms = crate::state::now_unix_ms();
         self.with_conn(move |conn| {
             let still_pending: bool = conn
                 .prepare_cached("SELECT 1 FROM queue_items WHERE id = ?1 AND status = 'pending'")?
@@ -458,6 +469,9 @@ impl Db {
                 return Ok(Claim::Lost);
             }
             atomic(conn, |conn| {
+                // A run may have ended since this tick's reconcile: settle this
+                // queue's finished items first, so `running` counts only live items.
+                settle_ended_items(conn, now_ms, &terminal, Some(queue.id))?;
                 let claimed = conn.execute(
                     &format!(
                         "UPDATE queue_items SET status = 'running', run_id = ?1, attempts = 1 \
