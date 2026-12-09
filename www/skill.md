@@ -347,6 +347,7 @@ What to do next for each code the host returns (`host.errors` has the full rows)
 - `example_not_found` (agent_fault): Call host.example.list for the example names and pass one of them as name.
 - `example_unavailable` (agent_fault): Pass args explicitly; no example could be generated from args_schema.
 - `exec_unavailable` (host_fault): The sandbox or exec backend is down; retry later or use a kind that does not need it.
+- `export_in_progress` (host_refusal): An export is already running for this tenant: poll host.runs.get with data.run_id for entries_done/entries_total instead of calling host.export again.
 - `export_link_expired` (agent_fault): Run host.export again to get a fresh signed link.
 - `export_not_complete` (agent_fault): Wait for the export run to complete, then import.
 - `export_too_large` (plan_limit): Reduce the tenant's data below the plan's export_bytes_max, or move to a larger plan.

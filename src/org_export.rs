@@ -55,8 +55,11 @@ pub async fn export(state: &AppState, tenant: &Tenant, args: &Value) -> Result<V
         )
         .await?;
     let run_id = match outcome {
+        // Answers exactly as `host.export` does for its own duplicate
+        // (PRD-mcphost-org-export-and-offboard-v2 AC7): `export_in_progress`
+        // naming the running run and its counters.
         StartExportRun::AlreadyRunning(existing) => {
-            return Ok(json!({"run_id": existing, "status": "running"}));
+            return Err(crate::export::export_in_progress(state, tenant, &existing).await?);
         }
         StartExportRun::Started(new_id) => new_id,
     };
@@ -132,7 +135,7 @@ async fn assemble(job: &Job<'_>, limit: i64, spool: &std::path::Path) -> Result<
         let Some(row) = state.db.find_tenant_by_id(member.tenant_id).await? else {
             continue;
         };
-        let archive = crate::export::build_tenant_archive(state, &row, None).await?;
+        let archive = crate::export::build_tenant_archive(state, &row, None, None, false).await?;
         total += archive.bytes.len();
         if total as i64 > limit {
             return Err(crate::export::export_too_large_error(total, limit));
