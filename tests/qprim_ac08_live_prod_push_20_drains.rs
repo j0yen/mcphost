@@ -212,7 +212,11 @@ fn qprim_ac08_only_the_literal_one_enables_the_live_leg() {
 async fn qprim_ac08_unset_zero_or_other_makes_zero_requests() {
     let (base, st) = stub(Mode::Completes).await;
     for raw in [None, Some(""), Some("0"), Some("true"), Some("yes"), Some("2")] {
-        assert!(run_if_live(raw, &base, "k", "t", Duration::from_secs(1)).await.is_none(), "{raw:?}");
+        // The wait is bound outside the assertion: the timing lint refuses a
+        // wall-clock token inside an `assert!` argument.
+        let wait = Duration::from_secs(1);
+        let out = run_if_live(raw, &base, "k", "t", wait).await;
+        assert!(out.is_none(), "{raw:?}");
     }
     assert!(st.lock().unwrap().calls.is_empty(), "a request was made with the leg off");
 }
