@@ -15,6 +15,8 @@ mod oauth;
 mod oauthclient;
 #[path = "support/promptkind.rs"]
 mod promptkind;
+#[path = "support/qprim.rs"]
+mod qprim;
 #[path = "support/rgpt.rs"]
 mod rgpt;
 #[path = "support/serve.rs"]
@@ -25,11 +27,45 @@ mod sjrc;
 mod tcpn;
 #[path = "support/timp.rs"]
 mod timp;
-#[path = "support/tssdk.rs"]
-mod tssdk;
 #[path = "support/vbd_calls.rs"]
 mod vbd_calls;
 
+#[path = "qdiag_ac01_column_typo_fuzzy_covered_hint.rs"]
+mod qdiag_ac01_column_typo_fuzzy_covered_hint;
+#[path = "qdiag_ac02_table_typo_fuzzy_covered_hint.rs"]
+mod qdiag_ac02_table_typo_fuzzy_covered_hint;
+#[path = "qdiag_ac03_zero_row_value_absent_hint_and_latency.rs"]
+mod qdiag_ac03_zero_row_value_absent_hint_and_latency;
+#[path = "qdiag_ac04_successful_nonempty_diagnosis_and_hint_null.rs"]
+mod qdiag_ac04_successful_nonempty_diagnosis_and_hint_null;
+#[path = "qdiag_ac05_query_diagnose_tool_tenant_scoped.rs"]
+mod qdiag_ac05_query_diagnose_tool_tenant_scoped;
+#[path = "qdiag_ac06_query_stats_counts_and_percentiles.rs"]
+mod qdiag_ac06_query_stats_counts_and_percentiles;
+#[path = "qdiag_ac07_description_annotation_offers_candidate.rs"]
+mod qdiag_ac07_description_annotation_offers_candidate;
+#[path = "qdiag_ac08_footprint_columns_est_tokens.rs"]
+mod qdiag_ac08_footprint_columns_est_tokens;
+#[path = "qdiag_ac11_ten_concurrent_refused_queries_all_hinted.rs"]
+mod qdiag_ac11_ten_concurrent_refused_queries_all_hinted;
+#[path = "qprim_ac01_concurrency_cap_holds.rs"]
+mod qprim_ac01_concurrency_cap_holds;
+#[path = "qprim_ac02_bad_items_named_rest_in_order.rs"]
+mod qprim_ac02_bad_items_named_rest_in_order;
+#[path = "qprim_ac03_ceilings_name_themselves.rs"]
+mod qprim_ac03_ceilings_name_themselves;
+#[path = "qprim_ac04_claim_is_atomic_and_orphans_recover.rs"]
+mod qprim_ac04_claim_is_atomic_and_orphans_recover;
+#[path = "qprim_ac05_pause_resume_drain.rs"]
+mod qprim_ac05_pause_resume_drain;
+#[path = "qprim_ac06_delete_and_prune.rs"]
+mod qprim_ac06_delete_and_prune;
+#[path = "qprim_ac07_isolation_and_error_codes.rs"]
+mod qprim_ac07_isolation_and_error_codes;
+#[path = "qprim_ac08_live_prod_push_20_drains.rs"]
+mod qprim_ac08_live_prod_push_20_drains;
+#[path = "qprim_ac09_claim_settles_ended_items_before_counting.rs"]
+mod qprim_ac09_claim_settles_ended_items_before_counting;
 #[path = "qsbc_ac01_detection_keys_on_known_names.rs"]
 mod qsbc_ac01_detection_keys_on_known_names;
 #[path = "qsbc_ac02_quickstart_client_cursor.rs"]
@@ -1002,33 +1038,3 @@ mod trigidem_ac05_verbs_accept_name;
 mod trigidem_ac06_migration_backfills_duplicate_names;
 #[path = "trigidem_ac07_webhook_inbox_quickstart_shows_name_idempotent.rs"]
 mod trigidem_ac07_webhook_inbox_quickstart_shows_name_idempotent;
-#[path = "tsql_ac01_exec_refuses_escape_statements.rs"]
-mod tsql_ac01_exec_refuses_escape_statements;
-#[path = "tsql_ac02_update_one_row_dry_run_and_append_after.rs"]
-mod tsql_ac02_update_one_row_dry_run_and_append_after;
-#[path = "tsql_ac03_where_less_delete_and_update_refused.rs"]
-mod tsql_ac03_where_less_delete_and_update_refused;
-#[path = "tsql_ac05_quota_and_concurrency.rs"]
-mod tsql_ac05_quota_and_concurrency;
-#[path = "tsql_ac06_find_by_example.rs"]
-mod tsql_ac06_find_by_example;
-#[path = "tssdk_ac01_no_override_table.rs"]
-mod tssdk_ac01_no_override_table;
-#[path = "tssdk_ac02_build_test_tsc_and_header.rs"]
-mod tssdk_ac02_build_test_tsc_and_header;
-#[path = "tssdk_ac03_invalid_args_rejected_before_fetch.rs"]
-mod tssdk_ac03_invalid_args_rejected_before_fetch;
-#[path = "tssdk_ac04_error_codes_are_typed_errors.rs"]
-mod tssdk_ac04_error_codes_are_typed_errors;
-#[path = "tssdk_ac05_contract_skew_warns_once_or_throws.rs"]
-mod tssdk_ac05_contract_skew_warns_once_or_throws;
-#[path = "tssdk_ac06_ir_parity_with_python_generator.rs"]
-mod tssdk_ac06_ir_parity_with_python_generator;
-#[path = "tssdk_ac07_ci_diff_fails_on_stale_sdk.rs"]
-mod tssdk_ac07_ci_diff_fails_on_stale_sdk;
-#[path = "tssdk_ac08_tool_that_is_a_family_prefix.rs"]
-mod tssdk_ac08_tool_that_is_a_family_prefix;
-#[path = "tsvr_ac01_unknown_column_names_declared.rs"]
-mod tsvr_ac01_unknown_column_names_declared;
-#[path = "tsvr_ac02_type_mismatch_names_accepted_shape.rs"]
-mod tsvr_ac02_type_mismatch_names_accepted_shape;

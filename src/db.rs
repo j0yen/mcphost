@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use crate::errors::AppError;
 use crate::paged::{OrderEnum as _, Paged as _};
 
+pub mod queues;
 pub mod synthetic_purge;
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -374,6 +375,8 @@ const MIGRATION_0140: &str = include_str!("../migrations/0140_synthetic_tenant_p
 const MIGRATION_0141: &str = include_str!("../migrations/0141_slo_targets.sql");
 /// PRD-mcphost-org-export-and-offboard-v2 R4/R5: `orgs.offboarded_unix`.
 const MIGRATION_0142: &str = include_str!("../migrations/0142_org_offboard.sql");
+/// PRD-mcphost-queue-primitive-v2 R1: the `queues` and `queue_items` tables.
+const MIGRATION_0143: &str = include_str!("../migrations/0143_queues.sql");
 /// PRD-mcphost-elicitation-with-ask-fallback R5: `asks.channel`.
 const MIGRATION_0105: &str = include_str!("../migrations/0105_asks_channel.sql");
 /// PRD-mcphost-index-refresh-on-change R1/R2: change markers and counters.
@@ -3667,6 +3670,8 @@ impl Db {
         // `IF NOT EXISTS` throughout: idempotent as-is.
         conn.execute_batch(MIGRATION_0141)?;
         Self::migrate_0142_org_offboard(&conn)?;
+        // `IF NOT EXISTS` throughout: idempotent as-is.
+        conn.execute_batch(MIGRATION_0143)?;
         Ok(())
     }
 
