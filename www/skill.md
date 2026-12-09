@@ -119,7 +119,7 @@ One line per family; `host.help.get(name)` describes a verb. Callable before you
 - `host.audit.*` (3): chain, export, verify
 - `host.blob.*` (8): delete, gc, get, list, policy, put, touch, url
 - `host.bridge.*` (1): test (alias host.bridge_test)
-- `host.calls.*` (2): export, list
+- `host.calls.*` (3): export, list, sessions
 - `host.catalog.*` (2): get, search
 - `host.channel.*` (6): close, freeze, open, post, read, unfreeze
 - `host.claim.*` (2): github, start

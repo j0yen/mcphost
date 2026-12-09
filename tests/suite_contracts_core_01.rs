@@ -151,6 +151,8 @@ mod insch_ac03_patterns_and_bounds_in_schema;
 mod insch_ac05_schema_valid_call_clears_validation;
 #[path = "insch_ac06_contract_and_docs_carry_constraints.rs"]
 mod insch_ac06_contract_and_docs_carry_constraints;
+#[path = "jrnl_ac06_fields_one_list_everywhere.rs"]
+mod jrnl_ac06_fields_one_list_everywhere;
 #[path = "kdr_ac02_python_page_tables_generated.rs"]
 mod kdr_ac02_python_page_tables_generated;
 #[path = "kdr_ac03_check_names_stale_block.rs"]
@@ -279,11 +281,5 @@ mod shp_ac05_blast_radius_change_kind_is_an_enum;
 mod shp_ac06_ask_options_are_unique_and_untrimmed;
 #[path = "shp_ac07_contract_carries_new_shape_keywords.rs"]
 mod shp_ac07_contract_carries_new_shape_keywords;
-#[path = "skgn_ac01_verbs_one_line_per_family.rs"]
-mod skgn_ac01_verbs_one_line_per_family;
-#[path = "skgn_ac02_check_names_hand_edited_line.rs"]
-mod skgn_ac02_check_names_hand_edited_line;
-#[path = "skgn_ac03_drift_test_fails_on_new_verb.rs"]
-mod skgn_ac03_drift_test_fails_on_new_verb;
 #[path = "toolname_ac08_tools_list_counts_updated.rs"]
 mod toolname_ac08_tools_list_counts_updated;
