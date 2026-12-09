@@ -1,9 +1,9 @@
 {
   "schema": "autobuilder.intent_card.v1",
-  "prd_source": "/home/jsy/Documents/PRDs/build-queue/PRD-mcphost-table-sql-exec-and-grammar.md",
-  "intent_slug": "mcphost-table-sql-exec-and-grammar",
-  "root_motivation": "WHO: the agent keeping a user's table current, and the owner who says 'mark order 17 shipped'. WHAT: one DML verb, one by-example verb, and refusals that name the position and the allowed grammar. WHY: the only write today is host.table.append, so correcting one row means a duplicate or a drop and recreate, and a refusal names nothing the agent may send instead.",
-  "user_persona": "An agent that already writes GROUP BY for a recipe and sends host.table.exec(sql='UPDATE orders SET status=... WHERE id=17'), or a SQL-averse persona calling host.table.find(table, where), or a python tool calling mcphost.table.exec.",
+  "prd_source": "/home/jsy/Documents/PRDs/build-queue/PRD-mcphost-session-journal-v2.md",
+  "intent_slug": "mcphost-session-journal-v2",
+  "root_motivation": "WHO: the agent in its second session that wants to know which of yesterday's six cleaner calls worked, and host.resume, whose session count is a guess. WHAT: host.calls.list rows cannot tell two calls of one tool apart and name no session. WHY: two nullable calls columns, args_sha256 (a masked-arguments fingerprint) and session_id, written by the one writer record_call_traced, let an agent rebuild what a session did without a second reader of the table.",
+  "user_persona": "An agent (or its operator) who lists its own calls and needs same-tool calls told apart by a fingerprint that never holds a secret value, one session's calls on demand, and a per-session rollup; a tool owner who sees a caller's row with both fields null.",
   "unfakeable_metric": {
     "name": "acceptance_tests_passing_count",
     "lower_is_better": false,
@@ -14,57 +14,57 @@
     {
       "id": "AC1",
       "level": "MUST",
-      "description": "Given `host.table.exec` statements containing `ATTACH`, `PRAGMA`, `load_extension(...)`, `readfile(...)`, a `CREATE TRIGGER`, or an INSERT whose subquery is not a plain SELECT, When each runs, Then each is refused `table_exec_rejected` and the tenant's file, schema and pragmas are unchanged.",
-      "test": "tests/tsql_ac01_exec_refuses_escape_statements.rs"
+      "description": "Given a published tool called with {a:1,b:2}, {b:2,a:1}, {a:1,b:3} and no arguments, When host.calls.list {tool} runs, Then rows 1 and 2 hold one args_sha256, row 3 another and row 4 null, and each non-null value is idempotency::args_sha256 of that call's masked arguments.",
+      "test": "tests/jrnl_ac01_args_fingerprint_on_call_rows.rs"
     },
     {
       "id": "AC2",
       "level": "MUST",
-      "description": "Given a table with 3 rows, When `host.table.exec(sql=\"UPDATE t SET a=1 WHERE id=2\")` runs, Then the response is `{changed: 1, table: \"t\"}`, a following `host.table.query` shows the change, `bump_change_counter` ran with `rewrite=true`, a `dry_run` call changes nothing, and a `host.table.append` right after succeeds (`query_only` not left on).",
-      "test": "tests/tsql_ac02_update_one_row_dry_run_and_append_after.rs"
+      "description": "Given calls with api_key k-1111 and k-2222 (same q) and a string argument holding an 8-character tenant secret value, When listed, Then the first two share one args_sha256 computed over api_key as ***, the third hashes with the value as {{ secret.NAME }}, and no calls column holds k-1111, k-2222 or the secret value.",
+      "test": "tests/jrnl_ac02_masked_values_never_stored_or_hashed.rs"
     },
     {
       "id": "AC3",
       "level": "MUST",
-      "description": "Given `DELETE FROM t` without WHERE, When exec runs, Then it is refused `table_exec_rejected` with `data.allowed` containing `DELETE FROM <table> WHERE \u2026` and no row is deleted.",
-      "test": "tests/tsql_ac03_where_less_delete_and_update_refused.rs"
+      "description": "Given two MCP sessions on one tenant with 3 and 2 calls of one published tool and one stateless call, When host.calls.list {session, tool} runs for the first id, Then 3 rows return each with that session_id; another tenant's session id returns calls: []; the stateless row reads session_id: null.",
+      "test": "tests/jrnl_ac03_session_id_on_rows_and_filter.rs"
     },
     {
       "id": "AC4",
       "level": "MUST",
-      "description": "Given `SELEC * FROM t`, When `host.table.query` runs, Then the refusal carries `data.line = 1`, `data.column = 1` and `data.allowed` equal to `allowed_statement_forms()`; a test parses each `allowed` form back to a statement kind and asserts the set equals the validator's accepted set.",
-      "test": "tests/tsql_ac04_refusal_carries_position_and_generated_grammar.rs"
+      "description": "Given tenant B calls tenant A's shared tool with arguments over a session, When A runs host.calls.list {credential: shared_caller}, Then that row has null args_sha256 and null session_id; and a host.tool.publish row of A's own made over an MCP session reads null args_sha256 and a non-null session_id.",
+      "test": "tests/jrnl_ac04_shared_caller_rows_carry_neither_value.rs"
     },
     {
       "id": "AC5",
       "level": "MUST",
-      "description": "Given a plan with `table_rows_max` reached, When exec runs an INSERT, Then `quota_exceeded` names `table_rows_max` with the same `data` keys `table_append` uses; Given two concurrent exec calls on the same row, Then both complete and `changed` sums to 2.",
-      "test": "tests/tsql_ac05_quota_and_concurrency.rs"
+      "description": "Given 1000 warm calls with and without the two values written, When record_call_traced's p95 is compared on the gate box, Then the delta is at most 1 ms and both numbers are printed.",
+      "test": "tests/jrnl_ac05_two_values_cost_at_most_one_ms_p95.rs"
     },
     {
       "id": "AC6",
       "level": "MUST",
-      "description": "Given `host.table.find(table=\"t\", where={\"amount\": {\">\": 500}, \"status\": \"open\"})`, When it runs, Then rows match the parameterised SELECT and `data.sql` shows it; Given an unknown operator `\"~\"`, Then the refusal lists `allowed_operators` and the table's columns.",
-      "test": "tests/tsql_ac06_find_by_example.rs"
+      "description": "Given the two new fields, When the drift tests run, Then CallRow::FIELDS, the fields projection, the host.calls.export CSV header and the contract files from mcphost contract dump list the same fields in the same order, and a source scan finds one INSERT INTO calls that names args_sha256.",
+      "test": "tests/jrnl_ac06_fields_one_list_everywhere.rs"
     },
     {
       "id": "AC7",
-      "level": "MUST",
-      "description": "Given a python tool calling `mcphost.table.exec(\"INSERT INTO t (id,a) VALUES (9,1)\")`, When called via `host.tool_call`, Then the row exists and `host.table.query_log` shows `statement_kind: insert, changed: 1`.",
-      "test": "tests/tsql_ac07_python_exec.rs"
+      "level": "SHOULD",
+      "description": "Given 3 sessions in one window with 4, 6 and 2 calls (2 failed in the second), When host.calls.sessions runs, Then 3 rows return newest first with those calls counts and failed: 2 on the second, and the verb is in the paged-verb tables and the generated contract (host-tools.v1.json, gendocs).",
+      "test": "tests/jrnl_ac07_calls_sessions_rollup.rs"
     },
     {
       "id": "AC8",
       "level": "MUST",
-      "description": "Given prod after deploy, When the joe-test tenant runs `host.table.exec` with a one-row UPDATE through the MCP endpoint, Then `changed` is 1 and `host.table.query_log(limit=1)` returns that statement (Live; evidence: `examples/database-in-a-minute/proof.sh --exec-check`, a mode this PRD's builder adds, key read from the tenant env file, never printed) [deferred: Live, operator-provisioned prod run]",
-      "test": "examples/database-in-a-minute/proof.sh"
+      "description": "Given prod after deploy, When tests/jrnl_ac08_live_prod_calls_list_hashes.rs calls one published tool three times with two argument sets over one held Mcp-Session-Id and lists its calls, Then the three rows hold two args_sha256 values and one non-null session_id (Live; evidence: MCPHOST_LIVE=1 MCPHOST_URL=https://mcphost.dev cargo test --test jrnl_ac08_live_prod_calls_list_hashes)",
+      "test": "deferred: Live (prod; evidence: MCPHOST_LIVE=1 MCPHOST_URL=https://mcphost.dev cargo test --test jrnl_ac08_live_prod_calls_list_hashes)"
     }
   ],
   "scope": [
-    "src/table/exec.rs (allowed_statement_forms, validate_exec_structure, table_exec); src/table/find.rs (by-example compile, table_find); src/tables.rs (table_exec_rejected, positioned refusals, query-log statement_kind/changed); src/handler.rs, src/handler/arms.rs, src/dispatch_table.rs, src/write_verbs.rs (host.table.exec dry run), src/kinds/python.rs (mcphost.table.exec/find); descriptors, output schemas, generated contracts, docs, SDKs, llms.txt; examples/database-in-a-minute/proof.sh --exec-check."
+    "migrations/0141_calls_args_session.sql; src/db.rs (record_call_traced writes args_sha256 and session_id, migration wiring, calls_dump_for_test); src/calllog.rs (task-locals, CallRow fields, session filter, host.calls.sessions); src/handler.rs (call_tool session scope, call_published_tool fingerprint cell, descriptors); src/handler/arms.rs, src/dispatch_table.rs, src/paged.rs, src/scopes.rs; docs/tools.md, docs/openapi.json, www/llms.txt, contracts/*.json and the SDKs rendered from them."
   ],
   "non_goals": [
-    "DDL through SQL; multi-statement batches; cross-tenant joins; transactions spanning calls; the llms.txt recipe example; the AC 8 prod run (operator-provisioned, deferred)."
+    "Per-call request and output detail (host.call_trace); error grouping (host.doctor); switching host.resume to session_id; a second cursor, window or list verb; a per-tenant keyed hash; the AC 8 prod read (operator-provisioned, deferred)."
   ],
   "hard_constraints": {
     "rust_edition": "2024",
@@ -74,54 +74,49 @@
     "msrv": null,
     "additional": {
       "no_version_bump": "No version file is bumped; wm-build land bumps and tags.",
-      "one_grammar": "allowed_statement_forms() is the only list of exec statement forms; the validator, the refusal data.allowed and the tests read it.",
-      "query_only_restored": "QueryOnlyGuard restores PRAGMA query_only on every exit path."
+      "one_writer": "record_call_traced's INSERT INTO calls is the only one that writes args_sha256 and session_id; every other insert leaves them NULL."
     }
   },
   "five_whys_trace": [
     {
       "why": 1,
-      "q": "Why does an agent duplicate or recreate a table to fix a row?",
-      "a": "host.table.append only inserts whole rows and refuses a duplicate key."
+      "q": "Why can an agent not tell its six cleaner calls apart?",
+      "a": "host.calls.list rows differ only in time, outcome and duration; they carry no argument identity."
     },
     {
       "why": 2,
-      "q": "Why is there no update or delete?",
-      "a": "validate_query_structure accepts only Statement::Query, so the read guard doubled as the only write policy."
+      "q": "Why no argument identity on a row?",
+      "a": "The calls table stores no argument value, deliberately, and no fingerprint of one."
     },
     {
       "why": 3,
-      "q": "Why not widen the query verb?",
-      "a": "query runs under query_only with read guards; DML needs its own gate, quota check and change counter."
+      "q": "Why not read the arguments from call_traces?",
+      "a": "A trace is per-call detail with a short retention; a fingerprint on the row lives as long as the row and costs one sha256."
     },
     {
       "why": 4,
-      "q": "Why do refusals not teach the agent?",
-      "a": "query_rejected carries a reason string with no position and no allowed set."
+      "q": "Why is the session unknown?",
+      "a": "calls has no session column; host.resume guesses sessions from a 30-minute gap."
     },
     {
       "why": 5,
-      "q": "Why generate the grammar from the allowlist?",
-      "a": "a hand-written allowed list drifts from the validator, so one function feeds both and a test parses each form back."
+      "q": "Why add columns to the one reader instead of a second journal verb?",
+      "a": "host.calls.list already pages by id with a signed cursor and a retention window; a second reader of calls would duplicate it."
     }
   ],
   "created_at": "2026-11-13T00:00:00Z",
   "ambiguities_resolved": [
     {
-      "question": "Upsert spelling: INSERT OR REPLACE as well as ON CONFLICT?",
-      "resolution": "Both are accepted, as SQLite accepts both."
+      "question": "Does the first request of a session carry the session id?",
+      "resolution": "No: the host mints the id on that request and the client echoes it from the second on, so a row carries a session_id only when the request presented one; a stateless call reads null."
     },
     {
-      "question": "Does find return the SQL it compiled?",
-      "resolution": "Yes: data.sql and data.params, plus total."
+      "question": "Which rows leave a host control-plane verb's session visible?",
+      "resolution": "Host verbs write no calls row of their own; the rows that exist (idempotent replays, the progress probe) carry the session id of the request through the call_tool scope and a null args_sha256; a refusal row is written by a separate insert that leaves both columns null."
     },
     {
-      "question": "When is the table_rows_max ceiling checked for exec?",
-      "resolution": "After execution inside one BEGIN IMMEDIATE transaction, rolling back on excess."
-    },
-    {
-      "question": "Which error family does table_exec_rejected use?",
-      "resolution": "Storage, so shp_ac01 does not flag it as an unlisted Args refusal."
+      "question": "What do a cross-tenant call's two fields read?",
+      "resolution": "Null: the writer drops both when caller_tenant_id is set, so the owner never sees the caller's session or arguments."
     }
   ]
 }
