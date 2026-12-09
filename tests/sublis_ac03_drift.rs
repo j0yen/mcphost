@@ -113,8 +113,6 @@ async fn fixture() -> Fx {
 async fn fixture_with_template_kinds() -> Fx {
     let mut kinds = common::http_kind_registry();
     kinds.register(std::sync::Arc::new(mcphost::kinds::jq::JqKind));
-    // Registered so `host.quickstart` (default kind python) answers; no row here runs python.
-    kinds.register(std::sync::Arc::new(mcphost::kinds::python::PythonKind::new(&std::env::temp_dir().join("sublis-ac03-python-kind"))));
     fixture_on(TestServer::start_with_kinds(kinds).await).await
 }
 
