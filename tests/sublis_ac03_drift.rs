@@ -102,8 +102,21 @@ async fn tool_names(client: &McpClient) -> Vec<String> {
     names
 }
 
+/// Rows that need the `jq` kind (a template's demo tool) and so run in
+/// `sublis_ac03_template_verbs_reach_the_caller_only` on a server that has it.
+const TEMPLATE_VERBS: &[&str] = &["host.template_apply", "host.template_remove"];
+
 async fn fixture() -> Fx {
-    let server = TestServer::start().await;
+    fixture_on(TestServer::start().await).await
+}
+
+async fn fixture_with_template_kinds() -> Fx {
+    let mut kinds = common::http_kind_registry();
+    kinds.register(std::sync::Arc::new(mcphost::kinds::jq::JqKind));
+    fixture_on(TestServer::start_with_kinds(kinds).await).await
+}
+
+async fn fixture_on(server: TestServer) -> Fx {
     let mut actors = Vec::new();
     for (i, who) in ["caller", "target", "bystander", "empty"].iter().enumerate() {
         let (ns, key) = signup(&server.base_url, &format!("sublis3 {who}")).await;
@@ -215,6 +228,17 @@ async fn drive(fx: &mut Fx, verb: &str) -> Ctx {
             call(&c, "host.note.delete", json!({"key": key})).await;
             Ctx { caller: CALLER, target: None, members: vec![] }
         }
+        "host.template_apply" => {
+            ready(fx).await;
+            call(&c, "host.template_apply", json!({"name": "scheduled-job"})).await;
+            Ctx { caller: CALLER, target: None, members: vec![] }
+        }
+        "host.template_remove" => {
+            call(&c, "host.template_apply", json!({"name": "scheduled-job"})).await;
+            ready(fx).await;
+            call(&c, "host.template_remove", json!({"name": "scheduled-job"})).await;
+            Ctx { caller: CALLER, target: None, members: vec![] }
+        }
         other => panic!("TOOLS_LIST_OPS row `{other}` has no driver in sublis_ac03_drift: add one (or list it in DRIVEN_ELSEWHERE)"),
     }
 }
@@ -241,7 +265,7 @@ fn expected(op: &ToolsListOp, ctx: &Ctx) -> Vec<usize> {
 async fn sublis_ac03_every_row_reaches_each_affected_tenant_once_and_no_other() {
     let mut fx = fixture().await;
     for op in TOOLS_LIST_OPS {
-        if DRIVEN_ELSEWHERE.iter().any(|(verb, _)| *verb == op.verb) {
+        if DRIVEN_ELSEWHERE.iter().any(|(verb, _)| *verb == op.verb) || TEMPLATE_VERBS.contains(&op.verb) {
             continue;
         }
         let ctx = drive(&mut fx, op.verb).await;
@@ -265,6 +289,26 @@ async fn sublis_ac03_every_row_reaches_each_affected_tenant_once_and_no_other() 
     for (verb, file) in DRIVEN_ELSEWHERE {
         assert!(TOOLS_LIST_OPS.iter().any(|op| op.verb == *verb), "{verb} is no longer a row");
         assert!(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file).exists(), "{file} drives {verb}");
+    }
+}
+
+/// `host.template_apply` / `host.template_remove` change the caller's tools/list:
+/// each reaches the caller's stream once and no bystander, target or empty tenant.
+#[tokio::test]
+async fn sublis_ac03_template_verbs_reach_the_caller_only() {
+    for verb in TEMPLATE_VERBS {
+        let op = TOOLS_LIST_OPS.iter().find(|op| op.verb == *verb).unwrap_or_else(|| panic!("{verb} is no longer a row"));
+        let mut fx = fixture_with_template_kinds().await;
+        let ctx = drive(&mut fx, verb).await;
+        let seen = gather_all(&mut fx.actors, WINDOW).await;
+        let want = expected(op, &ctx);
+        assert_eq!(want, vec![CALLER], "{verb}: the row's `affected` is the caller");
+        for (i, methods) in seen.iter().enumerate() {
+            let tools = methods.iter().filter(|m| *m == "notifications/tools/list_changed").count();
+            let should = usize::from(want.contains(&i));
+            assert_eq!(tools, should, "{verb}: actor {i} got {tools} tools/list_changed, wants {should}: {methods:?}");
+        }
+        assert_ne!(tool_names(&fx.actors[CALLER].client).await, fx.before[CALLER], "{verb} changed the caller's tools/list");
     }
 }
 
