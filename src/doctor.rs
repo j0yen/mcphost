@@ -125,7 +125,11 @@ pub fn error_summary(code: &str, message: &str, data: &Value) -> String {
             out.push_str(&redact(src));
         }
     }
-    truncate_bytes(out, MAX_SUMMARY_BYTES)
+    // PRD-mcphost-pii-tagging-and-log-redaction-v2 (Claude R7-003): the
+    // call's tagged values are replaced before the cut, so a value
+    // straddling byte 512 cannot leave a partial value no needle matches;
+    // the summary's writer redacts again (a no-op on this text).
+    truncate_bytes(crate::logsink::redact_pii(&out), MAX_SUMMARY_BYTES)
 }
 
 /// [`error_summary`] for an [`AppError`]: its code, display message and, for

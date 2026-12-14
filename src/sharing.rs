@@ -611,7 +611,15 @@ pub async fn tool_fork(state: &AppState, tenant: &Tenant, args: &Value) -> Resul
     }
     state
         .db
-        .upsert_tool(tenant.id, new_name.clone(), row.kind.clone(), spec, plan.versions_max, Vec::new())
+        .upsert_tool_with_pii(
+            tenant.id,
+            new_name.clone(),
+            row.kind.clone(),
+            spec,
+            plan.versions_max,
+            Vec::new(),
+            Some(row.pii_args.clone()),
+        )
         .await?;
     let forked_from = format!("{owner_ns}.{tool}");
     state.db.set_forked_from(tenant.id, new_name.clone(), forked_from.clone()).await?;
@@ -980,6 +988,8 @@ pub async fn catalog_get(state: &AppState, caller: Option<&Tenant>, args: &Value
     .and_then(|m| m.scopes)
     .unwrap_or_else(ShareScope::legacy_default);
     value["scopes"] = json!(scopes);
+    // PRD-mcphost-pii-tagging-and-log-redaction-v2 R6.
+    value["pii_args"] = json!(tool.pii_args);
     Ok(value)
 }
 

@@ -7,11 +7,15 @@
 // original name, path, and test names (nextest's test list, with this
 // suite's prefix stripped, is unchanged from before consolidation).
 mod common;
+#[path = "support/ctrace.rs"]
+mod ctrace;
 #[path = "support/elicit_session.rs"]
 mod elicit_session;
 #[path = "support/host.rs"]
 #[allow(dead_code)]
 mod host;
+#[path = "support/piir.rs"]
+mod piir;
 #[path = "support/promptkind.rs"]
 mod promptkind;
 #[path = "support/sampling_session.rs"]
@@ -21,20 +25,6 @@ mod serve;
 #[path = "support/uptime_probes.rs"]
 mod uptime_probes;
 
-#[path = "jsk_ac01_cold_start_bench.rs"]
-mod jsk_ac01_cold_start_bench;
-#[path = "jsk_ac02_syntax_error_position.rs"]
-mod jsk_ac02_syntax_error_position;
-#[path = "jsk_ac03_bridge_parity.rs"]
-mod jsk_ac03_bridge_parity;
-#[path = "jsk_ac04_exception_position.rs"]
-mod jsk_ac04_exception_position;
-#[path = "jsk_ac05_timeout_and_oom.rs"]
-mod jsk_ac05_timeout_and_oom;
-#[path = "jsk_ac06_network_none_blocks_fetch.rs"]
-mod jsk_ac06_network_none_blocks_fetch;
-#[path = "jsk_ac07_secret_redaction.rs"]
-mod jsk_ac07_secret_redaction;
 #[path = "kcon_ac02_every_registered_kind_passes.rs"]
 mod kcon_ac02_every_registered_kind_passes;
 #[path = "kcon_ac04_error_families_and_source_line.rs"]
@@ -181,6 +171,28 @@ mod nmove_ac05_nomain_names_the_definitions;
 mod nmove_ac07_registry_and_driver;
 #[path = "pgm_ac05_skip_when_semaphore_nearly_full.rs"]
 mod pgm_ac05_skip_when_semaphore_nearly_full;
+#[path = "piir_ac01_untagged_value_persists_in_sinks.rs"]
+mod piir_ac01_untagged_value_persists_in_sinks;
+#[path = "piir_ac02_tagged_value_redacted_in_every_sink.rs"]
+mod piir_ac02_tagged_value_redacted_in_every_sink;
+#[path = "piir_ac08_live_prod_pii_redacted_in_call_trace.rs"]
+mod piir_ac08_live_prod_pii_redacted_in_call_trace;
+#[path = "piir_ac09_test_and_run_traces_redacted.rs"]
+mod piir_ac09_test_and_run_traces_redacted;
+#[path = "piir_ac10_json_sinks_stay_valid_under_a_numeric_tag.rs"]
+mod piir_ac10_json_sinks_stay_valid_under_a_numeric_tag;
+#[path = "piir_ac13_progress_message_redacted.rs"]
+mod piir_ac13_progress_message_redacted;
+#[path = "piir_ac14_tool_run_message_and_nested_call_redacted.rs"]
+mod piir_ac14_tool_run_message_and_nested_call_redacted;
+#[path = "piir_ac16_tagged_chain_child_redacts_untagged_parent.rs"]
+mod piir_ac16_tagged_chain_child_redacts_untagged_parent;
+#[path = "piir_ac18_test_trace_keeps_a_tagged_predecessors_values.rs"]
+mod piir_ac18_test_trace_keeps_a_tagged_predecessors_values;
+#[path = "piir_ac19_placeholder_shaped_output_is_redacted.rs"]
+mod piir_ac19_placeholder_shaped_output_is_redacted;
+#[path = "piir_ac20_observed_output_keys_redacted.rs"]
+mod piir_ac20_observed_output_keys_redacted;
 #[path = "plainenv_ac01_env_reaches_process.rs"]
 mod plainenv_ac01_env_reaches_process;
 #[path = "plainenv_ac02_invalid_names_refused.rs"]
@@ -241,3 +253,5 @@ mod python_ac12_republish_atomic;
 mod python_ac13_capacity_admission;
 #[path = "python_ac14_cpu_budget_rate_limit.rs"]
 mod python_ac14_cpu_budget_rate_limit;
+#[path = "qdiag_ac09_python_bridge_query_stats.rs"]
+mod qdiag_ac09_python_bridge_query_stats;

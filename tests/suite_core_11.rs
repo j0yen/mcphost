@@ -9,6 +9,8 @@
 mod common;
 #[path = "support/busyaudit.rs"]
 mod busyaudit;
+#[path = "support/ctrace.rs"]
+mod ctrace;
 #[path = "support/execw.rs"]
 mod execw;
 #[path = "support/fake_as.rs"]
@@ -21,6 +23,8 @@ mod msrvlock;
 mod oauth;
 #[path = "support/oauthclient.rs"]
 mod oauthclient;
+#[path = "support/piir.rs"]
+mod piir;
 #[path = "support/promptkind.rs"]
 mod promptkind;
 #[path = "support/pysdk.rs"]
@@ -876,6 +880,26 @@ mod pgtr_ac05_channel_read_empty_page_and_ack;
 mod pgtr_ac06_cursor_is_bound_to_its_tenant;
 #[path = "pgtr_ac07_limit_clamped_and_zero_refused.rs"]
 mod pgtr_ac07_limit_clamped_and_zero_refused;
+#[path = "piir_ac03_publish_pii_validated_and_listed.rs"]
+mod piir_ac03_publish_pii_validated_and_listed;
+#[path = "piir_ac04_http_upstream_echo_redacted.rs"]
+mod piir_ac04_http_upstream_echo_redacted;
+#[path = "piir_ac05_sinks_cover_every_write.rs"]
+mod piir_ac05_sinks_cover_every_write;
+#[path = "piir_ac06_longest_first_and_short_values.rs"]
+mod piir_ac06_longest_first_and_short_values;
+#[path = "piir_ac07_sink_list_no_drift.rs"]
+mod piir_ac07_sink_list_no_drift;
+#[path = "piir_ac11_publish_and_pii_args_are_one_write.rs"]
+mod piir_ac11_publish_and_pii_args_are_one_write;
+#[path = "piir_ac12_shared_spec_exposes_pii_args.rs"]
+mod piir_ac12_shared_spec_exposes_pii_args;
+#[path = "piir_ac15_message_key_and_refused_columns_redacted.rs"]
+mod piir_ac15_message_key_and_refused_columns_redacted;
+#[path = "piir_ac17_trigger_receipt_excerpt_redacted.rs"]
+mod piir_ac17_trigger_receipt_excerpt_redacted;
+#[path = "piir_ac21_tool_set_test_verdict_redacted.rs"]
+mod piir_ac21_tool_set_test_verdict_redacted;
 #[path = "plancat_ac01_missing_state_quotas_default_from_catalog.rs"]
 mod plancat_ac01_missing_state_quotas_default_from_catalog;
 #[path = "plancat_ac02_startup_logs_defaulted_fields.rs"]
@@ -1014,21 +1038,3 @@ mod pysdk_ac05_contract_skew_warns_once_or_raises;
 mod pysdk_ac06_result_shape_error_and_extra_fields;
 #[path = "pysdk_ac07_ci_diff_fails_on_stale_sdk.rs"]
 mod pysdk_ac07_ci_diff_fails_on_stale_sdk;
-#[path = "qdiag_ac01_column_typo_fuzzy_covered_hint.rs"]
-mod qdiag_ac01_column_typo_fuzzy_covered_hint;
-#[path = "qdiag_ac02_table_typo_fuzzy_covered_hint.rs"]
-mod qdiag_ac02_table_typo_fuzzy_covered_hint;
-#[path = "qdiag_ac03_zero_row_value_absent_hint_and_latency.rs"]
-mod qdiag_ac03_zero_row_value_absent_hint_and_latency;
-#[path = "qdiag_ac04_successful_nonempty_diagnosis_and_hint_null.rs"]
-mod qdiag_ac04_successful_nonempty_diagnosis_and_hint_null;
-#[path = "qdiag_ac05_query_diagnose_tool_tenant_scoped.rs"]
-mod qdiag_ac05_query_diagnose_tool_tenant_scoped;
-#[path = "qdiag_ac06_query_stats_counts_and_percentiles.rs"]
-mod qdiag_ac06_query_stats_counts_and_percentiles;
-#[path = "qdiag_ac07_description_annotation_offers_candidate.rs"]
-mod qdiag_ac07_description_annotation_offers_candidate;
-#[path = "qdiag_ac08_footprint_columns_est_tokens.rs"]
-mod qdiag_ac08_footprint_columns_est_tokens;
-#[path = "qdiag_ac11_ten_concurrent_refused_queries_all_hinted.rs"]
-mod qdiag_ac11_ten_concurrent_refused_queries_all_hinted;

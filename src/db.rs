@@ -374,6 +374,9 @@ const MIGRATION_0140: &str = include_str!("../migrations/0140_synthetic_tenant_p
 const MIGRATION_0141: &str = include_str!("../migrations/0141_slo_targets.sql");
 /// PRD-mcphost-org-export-and-offboard-v2 R4/R5: `orgs.offboarded_unix`.
 const MIGRATION_0142: &str = include_str!("../migrations/0142_org_offboard.sql");
+/// PRD-mcphost-pii-tagging-and-log-redaction-v2 R1: `tools.pii_args_json`;
+/// R2 (Sol R9-001): `messages.dedupe_key_digest`.
+const MIGRATION_0143: &str = include_str!("../migrations/0143_tool_pii_args.sql");
 /// PRD-mcphost-elicitation-with-ask-fallback R5: `asks.channel`.
 const MIGRATION_0105: &str = include_str!("../migrations/0105_asks_channel.sql");
 /// PRD-mcphost-index-refresh-on-change R1/R2: change markers and counters.
@@ -564,7 +567,7 @@ pub struct ObservedOutputs {
 const TOOL_COLUMNS: &str = "id, tenant_id, name, kind, spec, created_at, visibility, \
     share_description, shared_unix, shared_group, unshared_by, current_version, scopes, \
     expose_spec, spec_exposed_unix, spec_reads, tags, tested_version, test_verdict, \
-    test_verdict_version";
+    test_verdict_version, pii_args_json";
 
 fn tool_from_row(r: &Row) -> rusqlite::Result<ToolRow> {
     let spec_text: String = r.get(4)?;
@@ -590,7 +593,13 @@ fn tool_from_row(r: &Row) -> rusqlite::Result<ToolRow> {
         tested_version: r.get(17)?,
         test_verdict: r.get(18)?,
         test_verdict_version: r.get(19)?,
+        pii_args: parse_pii_args(r.get::<_, Option<String>>(20)?),
     })
+}
+
+/// `tools.pii_args_json` text to the tagged argument names (NULL = none).
+fn parse_pii_args(text: Option<String>) -> Vec<String> {
+    text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
 /// Shared by [`Db::list_tool_versions`]/[`Db::get_tool_version`]'s
@@ -1228,6 +1237,11 @@ pub struct ToolRow {
     pub test_verdict: Option<String>,
     /// The `current_version` that verdict judged.
     pub test_verdict_version: Option<i64>,
+    /// PRD-mcphost-pii-tagging-and-log-redaction-v2 R1 (migration 0143): the
+    /// argument names whose values the host redacts from every persisted sink
+    /// of tool output; empty = untagged.
+    #[serde(skip)]
+    pub pii_args: Vec<String>,
 }
 
 impl ToolRow {
@@ -1391,24 +1405,30 @@ pub struct CallTraceRow {
     pub error_json: Option<String>,
 }
 
+/// PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: `pii` is the calling
+/// task's [`crate::logsink::current`], read before the blocking thread.
+#[allow(clippy::too_many_arguments)]
 fn insert_call_trace(
     conn: &Connection,
     call_id: i64,
     tenant_id: i64,
     trace: &NewCallTrace,
     created_unix: i64,
+    pii: &crate::logsink::PiiSet,
 ) -> Result<(), AppError> {
+    use crate::logsink::LogSink;
+    let sink = LogSink::CallTrace;
     conn.execute(
         "INSERT INTO call_traces (call_id, tenant_id, request_json, stdout_tail, stderr_tail, timings_json, error_json, created_unix) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             call_id,
             tenant_id,
-            trace.request_json,
-            trace.stdout_tail,
-            trace.stderr_tail,
+            sink.write_through_request_with(pii, &trace.request_json),
+            sink.write_through_with(pii, &trace.stdout_tail),
+            sink.write_through_with(pii, &trace.stderr_tail),
             trace.timings_json,
-            trace.error_json,
+            trace.error_json.as_deref().map(|e| sink.write_through_json_with(pii, e)),
             created_unix
         ],
     )?;
@@ -3667,6 +3687,7 @@ impl Db {
         // `IF NOT EXISTS` throughout: idempotent as-is.
         conn.execute_batch(MIGRATION_0141)?;
         Self::migrate_0142_org_offboard(&conn)?;
+        Self::migrate_0143_tool_pii_args(&conn)?;
         Ok(())
     }
 
@@ -3678,6 +3699,28 @@ impl Db {
             .exists([])?;
         if !has_column {
             conn.execute_batch(MIGRATION_0142)?;
+        }
+        Ok(())
+    }
+
+    /// PRD-mcphost-pii-tagging-and-log-redaction-v2 R1/R2: gated on each
+    /// added column (the batch is `ALTER`s, so a rerun must skip them). A
+    /// database migrated by an unreleased draft of 0143 (`tools.pii_args_json`
+    /// only) gets the `messages` part alone: the statements from its
+    /// `ALTER TABLE messages` on.
+    fn migrate_0143_tool_pii_args(conn: &Connection) -> Result<(), AppError> {
+        let has = |table: &str, column: &str| -> Result<bool, AppError> {
+            Ok(conn
+                .prepare("SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2")?
+                .exists(params![table, column])?)
+        };
+        if !has("tools", "pii_args_json")? {
+            conn.execute_batch(MIGRATION_0143)?;
+        } else if !has("messages", "dedupe_key_digest")? {
+            let at = MIGRATION_0143
+                .find("ALTER TABLE messages")
+                .ok_or_else(|| AppError::Internal("migration 0143 has no messages part".to_string()))?;
+            conn.execute_batch(&MIGRATION_0143[at..])?;
         }
         Ok(())
     }
@@ -9147,6 +9190,32 @@ impl Db {
         versions_max: i64,
         scopes: Vec<String>,
     ) -> Result<i64, AppError> {
+        self.upsert_tool_with_pii(tenant_id, name, kind, spec, versions_max, scopes, None).await
+    }
+
+    /// [`Self::upsert_tool`] that also writes `tools.pii_args_json` in the same
+    /// transaction and the same statement as the callable specification
+    /// (PRD-mcphost-pii-tagging-and-log-redaction-v2 R1): no call can see a new
+    /// spec with a stale tagged list, and a failed write rolls the whole
+    /// publish back. `None` leaves the stored list alone; `Some(empty)` clears it.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn upsert_tool_with_pii(
+        &self,
+        tenant_id: i64,
+        name: String,
+        kind: String,
+        spec: Value,
+        versions_max: i64,
+        scopes: Vec<String>,
+        pii: Option<Vec<String>>,
+    ) -> Result<i64, AppError> {
+        let pii_set = pii.is_some();
+        let pii_text = match pii {
+            Some(list) if !list.is_empty() => {
+                Some(serde_json::to_string(&list).map_err(|e| AppError::Internal(format!("pii serialize: {e}")))?)
+            }
+            _ => None,
+        };
         let created_at = now_rfc3339();
         let created_unix = now_unix();
         let spec_text = serde_json::to_string(&spec)
@@ -9155,6 +9224,7 @@ impl Db {
         let scopes_text = serde_json::to_string(&scopes)
             .map_err(|e| AppError::Internal(format!("scopes serialize: {e}")))?;
         self.with_conn(move |conn| {
+          crate::txn::with_tx(conn, crate::txn::TxBehavior::Immediate, |conn| {
             let next_version: i64 = conn.query_row(
                 "SELECT COALESCE(MAX(version), 0) + 1 FROM tool_versions WHERE tenant_id = ?1 AND name = ?2",
                 params![tenant_id, name],
@@ -9176,12 +9246,13 @@ impl Db {
                 ],
             )?;
             conn.execute(
-                "INSERT INTO tools (tenant_id, name, kind, spec, created_at, current_version, scopes) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+                "INSERT INTO tools (tenant_id, name, kind, spec, created_at, current_version, scopes, pii_args_json) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
                  ON CONFLICT(tenant_id, name) DO UPDATE SET \
                  kind = excluded.kind, spec = excluded.spec, current_version = excluded.current_version, \
-                 scopes = excluded.scopes",
-                params![tenant_id, name, kind, spec_text, created_at, next_version, scopes_text],
+                 scopes = excluded.scopes, \
+                 pii_args_json = CASE WHEN ?9 THEN excluded.pii_args_json ELSE tools.pii_args_json END",
+                params![tenant_id, name, kind, spec_text, created_at, next_version, scopes_text, pii_text, pii_set],
             )?;
             // requirement 2 / AC3: oldest versions beyond `versions_max` are
             // deleted oldest-first -- the KEEP set is the newest
@@ -9196,6 +9267,7 @@ impl Db {
             )?;
             touch_tenant_tool_change(conn, tenant_id)?;
             Ok(next_version)
+          })
         })
         .await
     }
@@ -9205,6 +9277,14 @@ impl Db {
     /// `keys = keys U shape` (a key once observed is never removed, capped at
     /// [`OBSERVED_KEYS_CAP`]), `runs_sampled += 1`. One transaction on the
     /// serialized connection, so concurrent runs never lose an update.
+    ///
+    /// PRD-mcphost-pii-tagging-and-log-redaction-v2 (Sol PIIR-R11-001): the
+    /// key names are tool output, and a returned key can be a tagged value
+    /// (`{args["email"]: true}`), so `shape` passes
+    /// [`crate::logsink::LogSink::ObservedOutputs`] first, with the run's set
+    /// read here on its own task (`with_conn` runs the closure on a blocking
+    /// thread). Both callers (`runs::run_one_job_scoped`,
+    /// `kinds::compose_dispatch`) call inside the scope the run armed.
     pub async fn merge_observed_outputs(
         &self,
         tenant_id: i64,
@@ -9212,6 +9292,8 @@ impl Db {
         shape: std::collections::BTreeMap<String, String>,
     ) -> Result<(), AppError> {
         let now = now_unix();
+        let pii = crate::logsink::current();
+        let shape = crate::logsink::LogSink::ObservedOutputs.write_through_names_with(&pii, shape);
         self.with_conn(move |conn| {
             crate::txn::with_tx(conn, crate::txn::TxBehavior::Deferred, |tx| {
                 let prior: Option<String> = tx
@@ -9717,6 +9799,24 @@ impl Db {
         .await
     }
 
+    /// PRD-mcphost-pii-tagging-and-log-redaction-v2 R1: replaces the tagged
+    /// argument names; an empty list stores NULL (untagged).
+    pub async fn set_tool_pii_args(&self, tenant_id: i64, name: String, pii: Vec<String>) -> Result<(), AppError> {
+        let text = if pii.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(&pii).map_err(|e| AppError::Internal(format!("pii serialize: {e}")))?)
+        };
+        self.with_conn(move |conn| {
+            conn.execute(
+                "UPDATE tools SET pii_args_json = ?1 WHERE tenant_id = ?2 AND name = ?3",
+                params![text, tenant_id, name],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
     /// PRD-mcphost-scoped-tool-share R2: store the scopes + per-caller hourly
     /// rate a `host.tool_share` grants, replacing both on a re-share.
     pub async fn set_share_scopes(
@@ -9765,7 +9865,16 @@ impl Db {
     /// host-run test returned together with the version it judged, but only
     /// while `version` is still the tool's `current_version` (a republish
     /// that raced the dry run must not be judged by the old version's run).
-    /// The verdict is data: any string the test produced is stored as is.
+    /// The verdict is data: any string the test produced is stored, an
+    /// untagged tool's as is.
+    ///
+    /// PRD-mcphost-pii-tagging-and-log-redaction-v2: a kind whose result is
+    /// the tool's own output (`echo`, `jq`) can set `verdict` to a tagged
+    /// value, so the verdict passes [`crate::logsink::LogSink::TestVerdict`]
+    /// first, with the test's set read here on its own task (`with_conn`
+    /// runs the closure on a blocking thread). The one caller
+    /// (`handler::tool_test_stamping`) calls inside the scope the dry run
+    /// armed.
     pub async fn record_test_verdict(
         &self,
         tenant_id: i64,
@@ -9773,6 +9882,8 @@ impl Db {
         version: i64,
         verdict: String,
     ) -> Result<(), AppError> {
+        let pii = crate::logsink::current();
+        let verdict = crate::logsink::LogSink::TestVerdict.write_through_verdict_with(&pii, &verdict);
         self.with_conn(move |conn| {
             conn.execute(
                 "UPDATE tools SET test_verdict = ?1, test_verdict_version = ?2 \
@@ -10184,9 +10295,10 @@ impl Db {
                             tested_version: r.get(18)?,
                             test_verdict: r.get(19)?,
                             test_verdict_version: r.get(20)?,
+                            pii_args: parse_pii_args(r.get::<_, Option<String>>(21)?),
                         },
-                        calls_n: r.get(21)?,
-                        calls_ok: r.get(22)?,
+                        calls_n: r.get(22)?,
+                        calls_ok: r.get(23)?,
                     })
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
@@ -10474,6 +10586,7 @@ impl Db {
                         tested_version: r.get(18)?,
                         test_verdict: r.get(19)?,
                         test_verdict_version: r.get(20)?,
+                        pii_args: parse_pii_args(r.get::<_, Option<String>>(21)?),
                     };
                     Ok((namespace, tool))
                 })?
@@ -12285,6 +12398,10 @@ impl Db {
         // PRD-mcphost-key-scoped-to-tools R3: read here, on the request's
         // own task -- `with_conn` runs the closure on a blocking thread.
         let key_id = crate::subkeys::current_key_id();
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: same reason; the
+        // summary and the trace pass the sinks' redaction.
+        let pii = crate::logsink::current();
+        let error_summary = error_summary.map(|s| crate::logsink::LogSink::CallErrorSummary.write_through_with(&pii, &s));
         // PRD-mcphost-call-audit-export R1: the credential kind, resolved on
         // the request's own task for the same reason.
         let credential = crate::calllog::resolve(Some(auth_method.as_str()), key_id, caller_tenant_id).as_str();
@@ -12348,7 +12465,7 @@ impl Db {
                     ],
                 )?;
                 if let Some(trace) = &trace {
-                    insert_call_trace(tx, call_id, trace_tenant_id, trace, started_unix)?;
+                    insert_call_trace(tx, call_id, trace_tenant_id, trace, started_unix, &pii)?;
                 }
                 Ok(call_id)
             })
@@ -12376,6 +12493,7 @@ impl Db {
         let started_at = now_rfc3339();
         let started_unix = now_unix();
         let key_id = crate::subkeys::current_key_id();
+        let pii = crate::logsink::current();
         let credential = crate::calllog::resolve(None, key_id, None).as_str();
         self.with_conn(move |conn| {
             crate::txn::with_tx(conn, crate::txn::TxBehavior::Deferred, |tx| {
@@ -12386,7 +12504,7 @@ impl Db {
                 )?;
                 let call_id = tx.last_insert_rowid();
                 if let Some(trace) = &trace {
-                    insert_call_trace(tx, call_id, tenant_id, trace, started_unix)?;
+                    insert_call_trace(tx, call_id, tenant_id, trace, started_unix, &pii)?;
                 }
                 Ok(call_id)
             })
@@ -12556,6 +12674,7 @@ impl Db {
         let started_at = now_rfc3339();
         let started_unix = now_unix();
         let key_id = crate::subkeys::current_key_id();
+        let error_summary = error_summary.map(|s| crate::logsink::LogSink::CallErrorSummary.write_through(&s));
         let credential = crate::calllog::resolve(Some(auth_method.as_str()), key_id, caller_tenant_id).as_str();
         self.with_conn(move |conn| {
             conn.execute(
@@ -13567,6 +13686,9 @@ impl Db {
         finished_unix: i64,
         duration_ms: i64,
     ) -> Result<bool, AppError> {
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: the run's error data
+        // is a sink of tool output.
+        let error_data_json = error_data_json.map(|d| crate::logsink::LogSink::RunError.write_through_json(&d));
         self.with_conn(move |conn| {
             // PRD-mcphost-delegation-bound-to-run-or-session R4: the run's
             // terminal write and its bound keys' revocation are one commit.
@@ -14667,8 +14789,10 @@ impl Db {
         line: String,
     ) -> Result<(), AppError> {
         let ts = now_rfc3339();
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: tagged values never persist.
+        let line = crate::logsink::LogSink::ToolLog.write_through(&line);
         // R5: remember which delegated key's call wrote the line; the line
-        // itself is stored unchanged.
+        // itself is stored as redacted above.
         let key_id = crate::subkeys::current_key_id();
         self.with_conn(move |conn| {
             conn.execute(
@@ -15885,6 +16009,9 @@ impl Db {
     ) -> Result<SendOutcome, AppError> {
         let now_ms = crate::state::now_unix_ms();
         let now = now_rfc3339();
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: a message written
+        // inside a tool call is a sink; `with_conn`'s thread cannot see the task-local.
+        let pii = crate::logsink::current();
         self.with_conn(move |conn| {
             crate::txn::with_tx(conn, crate::txn::TxBehavior::Immediate, |conn| {
                 if let Some(key) = &dedupe_key
@@ -15970,7 +16097,7 @@ impl Db {
                 let (message_id, seq) = Self::insert_message(
                     conn, &tid, sender.id, &sender.namespace, &sender_synthetic,
                     sender.source_class.as_deref().unwrap_or("external"),
-                    &body, &data_json, None, &dedupe_key, now_ms, &now, &deliver_ids, &refused, urgent,
+                    &body, &data_json, None, &dedupe_key, now_ms, &now, &deliver_ids, &refused, urgent, &pii,
                 )?;
 
                 Ok(SendOutcome {
@@ -16009,6 +16136,7 @@ impl Db {
     ) -> Result<SendOutcome, AppError> {
         let now_ms = crate::state::now_unix_ms();
         let now = now_rfc3339();
+        let pii = crate::logsink::current();
         self.with_conn(move |conn| {
             crate::txn::with_tx(conn, crate::txn::TxBehavior::Immediate, |conn| {
                 if let Some(key) = &dedupe_key
@@ -16067,7 +16195,7 @@ impl Db {
                     conn, &thread_id, sender.id, &sender.namespace, &sender_synthetic,
                     sender.source_class.as_deref().unwrap_or("external"),
                     &body, &data_json, in_reply_to.as_deref(), &dedupe_key, now_ms, &now, &deliver_ids,
-                    &refused, false,
+                    &refused, false, &pii,
                 )?;
 
                 Ok(SendOutcome {
@@ -16106,21 +16234,42 @@ impl Db {
         key: &str,
         now_ms: i64,
     ) -> Result<Option<SendOutcome>, AppError> {
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: `insert_message`
+        // stores a tagged key's digest in `dedupe_key_digest` and any other
+        // key as given in `dedupe_key`. The lookup matches either form
+        // whatever the current scope (review finding PIIR-R4-001), so a retry
+        // crossing into or out of a tagged call still dedupes; the raw key is
+        // only a query parameter here. Each form is matched only in its own
+        // column (Sol R9-001), so a raw key that spells another key's digest
+        // is a key of its own, as on main.
+        let digest = crate::logsink::digest_key(key);
         // (message_id, thread_id, seq, created_unix_ms, refused_json, created_at)
         type DedupeRow = (String, String, i64, i64, Option<String>, String);
-        let existing: Option<DedupeRow> = conn
-            .query_row(
+        let rows: Vec<DedupeRow> = {
+            // Newest first: two rows exist only when an expired one's key
+            // was never cleared, and the newer is the one a resend means.
+            let mut stmt = conn.prepare(
                 "SELECT id, thread_id, seq, created_unix_ms, refused_json, created_at FROM messages \
-                 WHERE from_tenant_id = ?1 AND dedupe_key = ?2",
-                params![sender_id, key],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
-            )
-            .optional()?;
-        let Some((message_id, thread_id, seq, created_unix_ms, refused_json, created_at)) = existing
-        else {
-            return Ok(None);
+                 WHERE from_tenant_id = ?1 AND (dedupe_key = ?2 OR dedupe_key_digest = ?3) \
+                 ORDER BY created_unix_ms DESC, rowid DESC",
+            )?;
+            stmt.query_map(params![sender_id, key, digest], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        if now_ms - created_unix_ms < MSG_DEDUPE_WINDOW_MS {
+        let mut live = None;
+        for row in rows {
+            if now_ms - row.3 >= MSG_DEDUPE_WINDOW_MS {
+                conn.execute(
+                    "UPDATE messages SET dedupe_key = NULL, dedupe_key_digest = NULL WHERE id = ?1",
+                    params![row.0],
+                )?;
+            } else if live.is_none() {
+                live = Some(row);
+            }
+        }
+        if let Some((message_id, thread_id, seq, _, refused_json, created_at)) = live {
             // PRD-mcphost-agent-wake: a resend within the dedupe window
             // still needs the original recipients' tenant ids, not just
             // their namespaces, for `fire_message_triggers`' own lookup --
@@ -16154,7 +16303,6 @@ impl Db {
                 created_at,
             }));
         }
-        conn.execute("UPDATE messages SET dedupe_key = NULL WHERE id = ?1", params![message_id])?;
         Ok(None)
     }
 
@@ -16185,7 +16333,26 @@ impl Db {
         // PRD-mcphost-agent-consent requirement 6: `host.msg.reply` always
         // passes `false` -- only `host.msg.send` exposes `urgent`.
         urgent: bool,
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: the sending task's tagged values.
+        pii: &crate::logsink::PiiSet,
     ) -> Result<(String, i64), AppError> {
+        let body = crate::logsink::LogSink::Message.write_through_with(pii, body);
+        let body = body.as_str();
+        let data_json = &data_json.as_deref().map(|d| crate::logsink::LogSink::Message.write_through_json_with(pii, d));
+        // Every other tool-derived text column: the reply reference, the
+        // dedupe key (a stable digest, so a resend still finds this row) and
+        // the refused addresses.
+        let in_reply_to = in_reply_to.map(|r| crate::logsink::LogSink::Message.write_through_with(pii, r));
+        let stored_key = dedupe_key.as_deref().map(|k| crate::logsink::LogSink::Message.write_through_key_with(pii, k));
+        let (dedupe_key, dedupe_key_digest) = match stored_key {
+            Some(crate::logsink::StoredKey::Raw(k)) => (Some(k), None),
+            Some(crate::logsink::StoredKey::Digest(d)) => (None, Some(d)),
+            None => (None, None),
+        };
+        let refused: Vec<(String, &'static str)> = refused
+            .iter()
+            .map(|(address, code)| (crate::logsink::LogSink::Message.write_through_with(pii, address), *code))
+            .collect();
         let seq: i64 = conn.query_row(
             "SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE thread_id = ?1",
             params![thread_id],
@@ -16198,16 +16365,17 @@ impl Db {
         let refused_json: Option<String> = if refused.is_empty() {
             None
         } else {
-            Some(serde_json::to_string(refused).map_err(|e| AppError::Internal(e.to_string()))?)
+            Some(serde_json::to_string(&refused).map_err(|e| AppError::Internal(e.to_string()))?)
         };
         conn.execute(
             "INSERT INTO messages \
                  (id, thread_id, seq, from_tenant_id, from_address, body, data_json, in_reply_to, \
-                  dedupe_key, synthetic, source_class, created_at, created_unix_ms, refused_json, urgent) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                  dedupe_key, synthetic, source_class, created_at, created_unix_ms, refused_json, urgent, \
+                  dedupe_key_digest) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 message_id, thread_id, seq, from_tenant_id, from_address, body, data_json, in_reply_to,
-                dedupe_key, synthetic, source_class, now, now_ms, refused_json, urgent
+                dedupe_key, synthetic, source_class, now, now_ms, refused_json, urgent, dedupe_key_digest
             ],
         )?;
         for recipient_id in deliver_ids {

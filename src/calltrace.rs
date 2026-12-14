@@ -117,6 +117,19 @@ pub fn mark_dispatch() {
 /// A parsed runner envelope came back: its output captures, its phase
 /// stamps, and (for an exception) the traceback, which is what the tool
 /// "wrote to stderr" last.
+///
+/// Documented residual (Claude R7-003, PRD-mcphost-pii-tagging-and-log-redaction-v2):
+/// the capture tails here, in [`note_process_tails`] and in
+/// [`Capture::set_output`] are cut to [`TAIL_BYTES`] before [`build_trace`]
+/// redacts them, so a tagged value straddling the cut can survive as a
+/// partial value no needle matches (receipts and the error summary redact
+/// before they cut; the http kind's log-line excerpt, the first 512 bytes of
+/// an error body, has the same residual). Keeping the uncut capture until `build_trace` would run
+/// the secret pass ([`Redactor::text`], one scan per learned secret) over up
+/// to the kind's whole capture instead of 4 KiB, and redacting personal data
+/// here, before the secret pass, would break a secret holding a tagged
+/// value. The fix is a capture that keeps a redaction-safe window; it is
+/// left for a follow-up rather than widened in this change.
 pub fn note_envelope(envelope: &Value) {
     if CAPTURE.try_with(|_| ()).is_err() {
         return;
@@ -264,6 +277,13 @@ const MIN_NEEDLE: usize = 4;
 /// masked so the output tails can be scrubbed of the same strings.
 pub struct Redactor {
     needles: Vec<(String, String)>,
+    /// PRD-mcphost-pii-tagging-and-log-redaction-v2 R3: the call's tagged
+    /// personal-data values and argument names. Kept apart from `needles`:
+    /// the secret replacement above is unchanged, and the personal-data pass
+    /// ([`crate::logsink::PiiSet::redact`]) runs over its result.
+    /// Shared with the call's scope (Claude R9-002), so a trace neither
+    /// copies the set nor builds a matcher of its own.
+    pii: std::sync::Arc<crate::logsink::PiiSet>,
 }
 
 impl Redactor {
@@ -273,7 +293,15 @@ impl Redactor {
             .filter(|(_, v)| v.len() >= MIN_NEEDLE)
             .map(|(name, v)| (v.clone(), format!("{{{{ secret.{name} }}}}")))
             .collect();
-        Self { needles }
+        Self { needles, pii: Default::default() }
+    }
+
+    /// Adds the call's tagged personal-data values and argument names (the
+    /// 3-character floor of [`crate::logsink::MIN_PII_NEEDLE`] lives in the
+    /// set, not here). They never join the secret needles.
+    pub fn with_pii(mut self, pii: std::sync::Arc<crate::logsink::PiiSet>) -> Self {
+        self.pii = pii;
+        self
     }
 
     /// Key-pattern masking plus by-value secret replacement over a JSON tree.
@@ -284,6 +312,9 @@ impl Redactor {
                     .map(|(k, v)| {
                         if secret_looking(k) {
                             self.learn(v);
+                            (k.clone(), json!("***"))
+                        } else if self.pii.has_key(k) {
+                            // Its values are needles of the personal-data set.
                             (k.clone(), json!("***"))
                         } else {
                             (k.clone(), self.value(v))
@@ -309,7 +340,8 @@ impl Redactor {
     }
 
     /// Replaces every known secret value in `s`, longest first so a value
-    /// that contains another is fully covered.
+    /// that contains another is fully covered; then, as a separate pass over
+    /// that result, the call's tagged personal-data values.
     pub fn text(&self, s: &str) -> String {
         let mut order: Vec<&(String, String)> = self.needles.iter().filter(|(n, _)| s.contains(n.as_str())).collect();
         order.sort_by_key(|(n, _)| std::cmp::Reverse(n.len()));
@@ -317,7 +349,10 @@ impl Redactor {
         for (needle, replacement) in order {
             out = out.replace(needle.as_str(), replacement);
         }
-        out
+        if self.pii.is_empty() {
+            return out;
+        }
+        self.pii.redact(&out)
     }
 }
 
@@ -350,7 +385,7 @@ pub fn build_trace(
     capture: Option<&SharedCapture>,
     error: Option<Value>,
 ) -> crate::db::NewCallTrace {
-    let mut redactor = Redactor::new(secrets);
+    let mut redactor = Redactor::new(secrets).with_pii(crate::logsink::current());
     let mut request = json!({"tool": tool, "args": redactor.value(args)});
     let mut request_json = request.to_string();
     if request_json.len() > REQUEST_BYTES {
@@ -395,23 +430,42 @@ pub fn attach_limits(trace: &mut crate::db::NewCallTrace, limits: Option<Value>)
 
 /// Resolves `{{ secret.NAME }}` placeholders in a replay's arguments from the
 /// tenant's own secrets, in place. Returns the key of the first value that
-/// cannot be restored: one still masked as `***`, or one naming a secret the
-/// tenant no longer has.
+/// cannot be restored: one still masked as `***`, one naming a secret the
+/// tenant no longer has, or one holding a redacted personal-data value.
 pub fn unresolved_secret_key(args: &mut Value, secrets: &HashMap<String, String>) -> Option<String> {
     fn walk(v: &mut Value, key: &str, secrets: &HashMap<String, String>) -> Option<String> {
         match v {
-            Value::Object(map) => map.iter_mut().find_map(|(k, v)| walk(v, k, secrets)),
+            // Claude R8-002: a key holding the marker lost its name to a
+            // tagged value, so the argument it named cannot be restored.
+            Value::Object(map) => map.iter_mut().find_map(|(k, v)| {
+                if k.contains(crate::logsink::REDACTION) { Some(k.clone()) } else { walk(v, k, secrets) }
+            }),
             Value::Array(items) => items.iter_mut().find_map(|i| walk(i, key, secrets)),
             Value::String(s) => {
                 for (name, value) in secrets {
                     *s = s.replace(&format!("{{{{ secret.{name} }}}}"), value);
                 }
-                (s == "***" || s.contains("{{ secret.")).then(|| key.to_string())
+                (s == "***" || s.contains("{{ secret.") || s.contains(crate::logsink::REDACTION)).then(|| key.to_string())
             }
             _ => None,
         }
     }
     walk(args, "args", secrets)
+}
+
+/// The `replay_needs_secret` message for the key [`unresolved_secret_key`]
+/// returned. A key holding the marker is an argument NAME a tagged value
+/// took (Claude R9-003): `replay.args` cannot clear it, since the stored key
+/// keeps the marker, so the message says the full arguments are needed, as
+/// the `_truncated` refusal does.
+pub fn replay_refusal_message(key: &str) -> String {
+    if key.contains(crate::logsink::REDACTION) {
+        format!(
+            "an argument name in the recorded request was redacted ('{key}'), so it cannot be replayed; pass the full replay.args"
+        )
+    } else {
+        format!("'{key}' is still masked in the recorded request; pass its value in replay.args")
+    }
 }
 
 #[cfg(test)]
@@ -434,5 +488,100 @@ mod tests {
         let out = r.value(&json!({"api_key": "sk-live-1", "q": "hunter2-value", "n": 3}));
         assert_eq!(out, json!({"api_key": "***", "q": "{{ secret.S }}", "n": 3}));
         assert_eq!(r.text("saw sk-live-1 and hunter2-value"), "saw *** and {{ secret.S }}");
+    }
+
+    fn secrets(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn adjacent_secrets_keep_both_placeholders_and_replay_whole() {
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 leaves the secret path
+        // as it is on main: longest first, `str::replace`.
+        let secrets = secrets(&[("A", "abcd"), ("B", "uvwxyz")]);
+        let mut r = Redactor::new(&secrets);
+        assert_eq!(r.text("abcduvwxyz"), "{{ secret.A }}{{ secret.B }}");
+        assert_eq!(r.text("x uvwxyzabcd y"), "x {{ secret.B }}{{ secret.A }} y");
+        let mut stored = r.value(&json!({"q": "abcduvwxyz", "list": ["uvwxyzabcd"]}));
+        assert_eq!(stored, json!({"q": "{{ secret.A }}{{ secret.B }}", "list": ["{{ secret.B }}{{ secret.A }}"]}));
+        assert_eq!(unresolved_secret_key(&mut stored, &secrets), None);
+        assert_eq!(stored, json!({"q": "abcduvwxyz", "list": ["uvwxyzabcd"]}));
+    }
+
+    #[test]
+    fn partially_overlapping_secrets_give_mains_result_and_replay_the_original() {
+        // `cdefgh` (longer) is replaced first; `abcd` no longer occurs, so the
+        // `ab` prefix stays and a replay restores the argument byte for byte.
+        let secrets = secrets(&[("A", "abcd"), ("B", "cdefgh")]);
+        let mut r = Redactor::new(&secrets);
+        assert_eq!(r.text("abcdefgh"), "ab{{ secret.B }}");
+        let mut stored = r.value(&json!({"q": "abcdefgh"}));
+        assert_eq!(stored, json!({"q": "ab{{ secret.B }}"}));
+        assert_eq!(unresolved_secret_key(&mut stored, &secrets), None);
+        assert_eq!(stored, json!({"q": "abcdefgh"}));
+    }
+
+    #[test]
+    fn a_secret_containing_a_shorter_secret_is_fully_covered() {
+        let secrets = secrets(&[("SHORT", "hunter2"), ("LONG", "hunter2-extended")]);
+        let r = Redactor::new(&secrets);
+        assert_eq!(r.text("a hunter2-extended b hunter2 c"), "a {{ secret.LONG }} b {{ secret.SHORT }} c");
+    }
+
+    fn pii(args: Value) -> std::sync::Arc<crate::logsink::PiiSet> {
+        let names: Vec<String> = args.as_object().unwrap_or_else(|| panic!("object")).keys().cloned().collect();
+        std::sync::Arc::new(crate::logsink::PiiSet::from_args(&names, &args))
+    }
+
+    #[test]
+    fn with_pii_keeps_tagged_values_out_of_the_secret_needles() {
+        let r = Redactor::new(&secrets(&[("S", "hunter2-value")])).with_pii(pii(json!({"email": "alice@example.com"})));
+        assert_eq!(r.needles, vec![("hunter2-value".to_string(), "{{ secret.S }}".to_string())]);
+        assert_eq!(r.text("hunter2-value alice@example.com"), "{{ secret.S }} [redacted:pii]");
+    }
+
+    #[test]
+    fn the_personal_data_pass_runs_after_the_secret_replacement_and_spares_its_placeholders() {
+        // A tagged value that also occurs inside a placeholder (`secret`) is
+        // redacted where it stands in raw text, never inside `{{ secret.S }}`.
+        let mut r = Redactor::new(&secrets(&[("S", "hunter2-value")])).with_pii(pii(json!({"word": "secret", "email": "alice@example.com"})));
+        assert_eq!(
+            r.text("hunter2-value secret alice@example.com"),
+            "{{ secret.S }} [redacted:pii] [redacted:pii]"
+        );
+        // The tagged key is masked; a replay of a request holding a redacted
+        // value is refused rather than run with the marker.
+        let mut stored = r.value(&json!({"email": "alice@example.com", "q": "to alice@example.com", "k": "hunter2-value"}));
+        assert_eq!(stored, json!({"email": "***", "q": "to [redacted:pii]", "k": "{{ secret.S }}"}));
+        assert!(unresolved_secret_key(&mut stored, &secrets(&[("S", "hunter2-value")])).is_some());
+    }
+
+    #[test]
+    fn a_tool_authored_placeholder_is_not_a_hiding_place_for_a_tagged_value() {
+        // Sol PIIR-R6-002: `{{ secret.a@b.io }}` printed by the tool itself.
+        let r = Redactor::new(&secrets(&[("S", "hunter2-value")])).with_pii(pii(json!({"email": "a@b.io"})));
+        let out = r.text("hunter2-value {{ secret.a@b.io }} a@b.io");
+        assert_eq!(out, "{{ secret.S }} [redacted:pii] [redacted:pii]");
+        // The generated placeholder survives the sink's second pass too.
+        assert_eq!(pii(json!({"email": "a@b.io"})).redact(&out), out);
+    }
+
+    #[test]
+    fn a_replay_refuses_an_argument_whose_name_was_redacted() {
+        // Claude R8-002: a tagged value (`ote`) inside an argument's name
+        // takes the name; replaying the stored key would run the tool without
+        // the argument it named.
+        let set = pii(json!({"word": "ote"}));
+        let stored = set.redact_json(r#"{"tool":"ns.t","args":{"note":"x","q":"y"}}"#);
+        let stored: Value = serde_json::from_str(&stored).unwrap_or_else(|e| panic!("JSON: {e}"));
+        let mut args = stored["args"].clone();
+        assert_eq!(args, json!({"n[redacted:pii]": "x", "q": "y"}), "premise: the key was redacted");
+        assert_eq!(unresolved_secret_key(&mut args, &HashMap::new()).as_deref(), Some("n[redacted:pii]"));
+        // Claude R9-003: replay.args cannot clear a masked name, so the
+        // refusal asks for the full arguments; a masked value asks for itself.
+        let message = replay_refusal_message("n[redacted:pii]");
+        assert!(message.contains("pass the full replay.args"), "{message}");
+        assert!(!message.contains("pass its value"), "{message}");
+        assert_eq!(replay_refusal_message("email"), "'email' is still masked in the recorded request; pass its value in replay.args");
     }
 }

@@ -847,6 +847,20 @@ pub(crate) fn tool_publish_props(kinds: &KindRegistry) -> Value {
             "description": "Catalog tags: at most 16, each 1-32 chars of a-z, 0-9 and '-', \
                 stored lower-case and deduped.",
         },
+        "pii": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Argument names that carry personal data (each must be a property of \
+                the tool's input schema; a property marked \"x-pii\": true joins the set). The \
+                host replaces their values with [redacted:pii] in every persisted log, call \
+                trace and error summary; the caller's result is unchanged. A call whose tagged \
+                arguments hold more than 4096 distinct values (or more than 1 MiB counting each \
+                value's raw, JSON-escaped and percent-encoded forms) fails closed: \
+                every log line, trace text, error summary and message body that call persists \
+                is stored as [redacted:pii] whole, messages delivered to recipients included, \
+                and its trace cannot be replayed without the arguments. Omit to keep the \
+                stored list, [] to clear it.",
+        },
     })
 }
 
@@ -9361,6 +9375,42 @@ impl McpHostHandler {
         auth_method: &str,
         token_scope: Option<&str>,
     ) -> Result<Value, AppError> {
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: one scope per call,
+        // armed with the tool's tagged values once the row is resolved.
+        // Boxed: this call's future is very large, and the forward-stack
+        // budget (`FORWARD_STACK_BUDGET`) counts every debug-build frame copy.
+        crate::logsink::scoped(Box::pin(self.call_published_tool_scoped(
+            tenant,
+            local_name,
+            args,
+            mcp_name_mismatch,
+            caller,
+            version,
+            end_user,
+            auth_method,
+            token_scope,
+        )))
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn call_published_tool_scoped(
+        &self,
+        tenant: &Tenant,
+        local_name: &str,
+        args: Value,
+        mcp_name_mismatch: bool,
+        caller: Option<&Tenant>,
+        version: Option<i64>,
+        end_user: Option<&crate::enduser::EndUser>,
+        // PRD-mcphost-oauth-demand-signal requirement 1 (AC1): `"key"`,
+        // `"issuer_jwt"`, or `"hosted_token"` -- resolved once by every
+        // caller from the same `Auth`/`OauthCaller` `end_user` above was
+        // already resolved from, so this row's own `calls.auth_method`
+        // never has to re-derive it.
+        auth_method: &str,
+        token_scope: Option<&str>,
+    ) -> Result<Value, AppError> {
         let started = Instant::now();
         // PRD-mcphost-call-cost-estimate: resolution (tool row, scope,
         // pinned version, kind) then every `PREFLIGHT_CHECKS` row of the
@@ -9379,6 +9429,10 @@ impl McpHostHandler {
                 Ok(target) => target,
                 Err(refusal) => return Err(settle(refusal).await),
             };
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: armed as soon as
+        // the row is known, so a refusal of the `Resolved` stage below
+        // (`record_refused_call`'s error summary) is redacted too.
+        crate::logsink::arm(&target.row.pii_args, &args);
         let preflight_ctx = crate::preflight::Ctx {
             state: &self.state,
             mode: crate::preflight::Mode::Real,
@@ -9914,6 +9968,15 @@ impl McpHostHandler {
     /// (`http`) to echo the rendered request, secrets redacted, alongside
     /// the response.
     async fn tool_test(&self, tenant: &Tenant, args: Value) -> Result<Value, AppError> {
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2 (Sol PIIR-R6-001):
+        // ONE redaction scope around the execution AND the trace/`calls` row
+        // written after it, so what a dry-run predecessor or composed child
+        // arms during execution is still armed when this call records it.
+        // Boxed for the stack budget, as `call_published_tool`.
+        crate::logsink::scoped(Box::pin(self.tool_test_scoped(tenant, args))).await
+    }
+
+    async fn tool_test_scoped(&self, tenant: &Tenant, args: Value) -> Result<Value, AppError> {
         let local_name = args
             .get("name")
             .and_then(Value::as_str)
@@ -10172,6 +10235,10 @@ impl McpHostHandler {
         // PRD-mcphost-call-trace-replay requirement 1: a dry run writes a
         // `calls` row too (outcome `test`, never metered) so its result can
         // carry a `call_id` and be traced like any other call.
+        //
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: the tool's own
+        // tagged values first, before it executes.
+        crate::logsink::arm(&row.pii_args, &call_args);
         let trace_args = call_args.clone();
         let capture = crate::calltrace::enabled().then(crate::calltrace::new_capture);
         let started = Instant::now();
@@ -10302,7 +10369,7 @@ impl McpHostHandler {
         if args.get("_pubvis_gate").and_then(Value::as_bool) == Some(true) {
             return result;
         }
-        self.finish_test_call(tenant, &local_name, &trace_args, &secret_map, capture.as_ref(), duration_ms, error_info, result)
+        self.finish_test_call(tenant, &local_name, &trace_args, &row.pii_args, &secret_map, capture.as_ref(), duration_ms, error_info, result)
             .await
     }
 
@@ -10311,6 +10378,33 @@ impl McpHostHandler {
     /// the result as `call_id`. A failure to write never changes the result.
     #[allow(clippy::too_many_arguments)]
     async fn finish_test_call(
+        &self,
+        tenant: &Tenant,
+        tool: &str,
+        args: &Value,
+        pii_args: &[String],
+        secret_map: &HashMap<String, String>,
+        capture: Option<&crate::calltrace::SharedCapture>,
+        duration_ms: i64,
+        error_info: Option<Value>,
+        result: Result<Value, AppError>,
+    ) -> Result<Value, AppError> {
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: a test or debug run
+        // writes a call trace too. `tool_test`/`tool_run` already run this
+        // inside the one scope their execution armed (tool values first,
+        // then whatever a predecessor or child added), so this joins that
+        // scope and re-arming the tool's values changes nothing; a caller
+        // without a scope still gets one armed with the tool's values (boxed
+        // for the same stack-budget reason as `call_published_tool`).
+        crate::logsink::scoped(Box::pin(async {
+            crate::logsink::arm(pii_args, args);
+            self.finish_test_call_armed(tenant, tool, args, secret_map, capture, duration_ms, error_info, result).await
+        }))
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn finish_test_call_armed(
         &self,
         tenant: &Tenant,
         tool: &str,
@@ -10516,7 +10610,21 @@ impl McpHostHandler {
         };
         let mut merged = match out["request"].get("args") {
             Some(Value::Object(m)) => m.clone(),
-            _ => Map::new(),
+            // A call made without arguments is stored with `args: null`.
+            Some(Value::Null) if out["request"].is_object() => Map::new(),
+            // Sol/Claude R7-002: a request stored without its arguments (a
+            // marker string, or no object at all) cannot say what to restore;
+            // replaying it would run the tool on its defaults. Claude R8-002:
+            // a missing `args` key is one too: a trace always writes it, so
+            // only redaction (a tagged value such as `rgs` inside the key)
+            // removes it.
+            _ => {
+                return Err(AppError::Structured {
+                    code: REPLAY_NEEDS_SECRET,
+                    message: "the recorded request was redacted whole, so it cannot be replayed".into(),
+                    data: json!({"key": "args"}),
+                });
+            }
         };
         if merged.get("_truncated") == Some(&json!(true)) {
             return Err(AppError::Structured {
@@ -10533,9 +10641,7 @@ impl McpHostHandler {
         if let Some(key) = crate::calltrace::unresolved_secret_key(&mut merged, &secret_map) {
             return Err(AppError::Structured {
                 code: REPLAY_NEEDS_SECRET,
-                message: format!(
-                    "'{key}' is still masked in the recorded request; pass its value in replay.args"
-                ),
+                message: crate::calltrace::replay_refusal_message(&key),
                 data: json!({"key": key}),
             });
         }
@@ -10760,7 +10866,17 @@ impl McpHostHandler {
     /// PRD-mcphost-publish-visibility-and-tags R4/R5: a passing `host.tool_test`
     /// of the tool's current version stamps `tested_version`, clearing
     /// `stale_test`.
+    ///
+    /// PRD-mcphost-pii-tagging-and-log-redaction-v2: one redaction scope
+    /// around the dry run AND the verdict write after it (`tool_test`'s own
+    /// scope joins this one), so what the dry run armed is still armed when
+    /// `record_test_verdict` stores a verdict the tool set itself. Boxed for
+    /// the stack budget, as `tool_test`.
     async fn tool_test_stamping(&self, tenant: &Tenant, args: Value) -> Result<Value, AppError> {
+        crate::logsink::scoped(Box::pin(self.tool_test_stamping_scoped(tenant, args))).await
+    }
+
+    async fn tool_test_stamping_scoped(&self, tenant: &Tenant, args: Value) -> Result<Value, AppError> {
         let name = args.get("name").and_then(Value::as_str).map(str::to_string);
         let mut out = self.tool_test(tenant, args).await?;
         let verdict = out.get("verdict").and_then(Value::as_str).map(str::to_string);
@@ -11353,6 +11469,13 @@ impl McpHostHandler {
     /// rate limit checked before the sandbox ever runs (so the 31st call
     /// costs nothing, not even a build-state lookup).
     async fn tool_run(&self, tenant: &Tenant, args: Value) -> Result<Value, AppError> {
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2 (Claude R6-002):
+        // one redaction scope around the run AND the trace written after
+        // it, as `tool_test`. Boxed for the stack budget.
+        crate::logsink::scoped(Box::pin(self.tool_run_scoped(tenant, args))).await
+    }
+
+    async fn tool_run_scoped(&self, tenant: &Tenant, args: Value) -> Result<Value, AppError> {
         if !self.state.tool_run_limiter.allow(tenant.id) {
             return Err(AppError::Structured {
                 code: crate::errors::RATE_LIMITED,
@@ -11532,7 +11655,13 @@ impl McpHostHandler {
         // PRD-mcphost-call-trace-replay requirement 1: see `tool_test`.
         let trace_args = call_args.clone();
         let capture = crate::calltrace::enabled().then(crate::calltrace::new_capture);
-        let call = tokio::time::timeout(resolved_timeout, kind.tool_run(&row.spec, call_args, &ctx));
+        // PRD-mcphost-pii-tagging-and-log-redaction-v2 R2: the run itself can
+        // write sinks (a message sent from the tool body), so the scope
+        // `tool_run` opened is armed with the tool's tagged values BEFORE it
+        // executes, and stays armed for the trace written afterwards. Boxed
+        // for the stack budget.
+        crate::logsink::arm(&row.pii_args, &trace_args);
+        let call = Box::pin(tokio::time::timeout(resolved_timeout, kind.tool_run(&row.spec, call_args, &ctx)));
         let outcome = match &dry_run {
             Some(dry_run) => {
                 let call = crate::dryrun::with_dry_run(dry_run.clone(), call);
@@ -11584,7 +11713,7 @@ impl McpHostHandler {
             Ok(Err(kind_err)) => Err(AppError::from(kind_err)),
             Err(_elapsed) => Err(AppError::CallTimeout(resolved_timeout.as_secs())),
         };
-        self.finish_test_call(tenant, &local_name, &trace_args, &secret_map, capture.as_ref(), duration_ms, error_info, result)
+        self.finish_test_call(tenant, &local_name, &trace_args, &row.pii_args, &secret_map, capture.as_ref(), duration_ms, error_info, result)
             .await
     }
 
@@ -12338,6 +12467,9 @@ impl McpHostHandler {
             "kind": row.kind,
             "spec": spec,
             "exposed_at": row.spec_exposed_unix.map(crate::state::rfc3339_from_unix),
+            // PRD-mcphost-pii-tagging-and-log-redaction-v2 R6: an empty array
+            // for an untagged tool.
+            "pii_args": row.pii_args,
         }))
     }
 }

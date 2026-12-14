@@ -18,6 +18,7 @@ A tool is a directory; `mcphost tool pack <dir>` emits the `host.tool_publish` p
 |---|---|---|
 | `kind` | string | yes |
 | `name` | string | yes |
+| `pii` | array | no |
 | `scopes` | array | no |
 | `spec` | object | yes |
 | `tags` | array | no |

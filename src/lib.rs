@@ -101,6 +101,7 @@ pub mod org_offboard;
 pub mod org_usage;
 pub mod tenant_clients;
 pub mod kinds;
+pub mod logsink;
 pub mod host_args;
 pub mod lineage;
 pub mod clients;
