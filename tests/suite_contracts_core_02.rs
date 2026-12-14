@@ -12,6 +12,12 @@ mod execw;
 #[path = "support/vbd_calls.rs"]
 mod vbd_calls;
 
+#[path = "skgn_ac01_verbs_one_line_per_family.rs"]
+mod skgn_ac01_verbs_one_line_per_family;
+#[path = "skgn_ac02_check_names_hand_edited_line.rs"]
+mod skgn_ac02_check_names_hand_edited_line;
+#[path = "skgn_ac03_drift_test_fails_on_new_verb.rs"]
+mod skgn_ac03_drift_test_fails_on_new_verb;
 #[path = "spmsg_ac06_driver_compiles_plans_and_fails_closed.rs"]
 mod spmsg_ac06_driver_compiles_plans_and_fails_closed;
 #[path = "spmsg_ac07_driver_passes_on_test_server.rs"]

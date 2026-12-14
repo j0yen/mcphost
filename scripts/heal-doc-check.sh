@@ -94,7 +94,10 @@ m = re.search(r"heal_actions! \{(.*?)\n\}", text, re.S)
 if not m:
     print("heal-doc-check.sh: could not find heal_actions! in " + source_path, file=sys.stderr)
     sys.exit(2)
-rows = re.findall(r'^\s*\w+ => \("(\w+)", (\d+), "(.*)"\),$', m.group(1), re.M)
+rows = [
+    ("".join(re.findall(r'"(\w+)"', name)), mx, summary)
+    for name, mx, summary in re.findall(r'^\s*\w+ => \(("\w+"|concat!\("\w+"(?:, "\w+")*\)), (\d+), "(.*)"\),$', m.group(1), re.M)
+]
 if not rows:
     print("heal-doc-check.sh: no actions parsed from " + source_path, file=sys.stderr)
     sys.exit(2)
