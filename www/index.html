@@ -56,6 +56,7 @@
           font: inherit; font-size: .8em; color: #8b949e; cursor: pointer; }
   .copy:hover { color: #e6edf3; border-color: #484f58; }
   .cap { color: #8b949e; font-size: .85em; margin: -.3rem 0 1.2rem; }
+  pre.wrap { white-space: pre-wrap; overflow-wrap: anywhere; }
   .faq dt { color: #e6edf3; font-weight: 600; margin: 0 0 .3rem; }
   .faq dd { margin: 0 0 1.1rem; }
   .faq dd:last-child { margin-bottom: 0; }
@@ -80,7 +81,7 @@
 <p>Your agent can write a tool in a minute. It has nowhere to put it.</p>
 <p>A script on your laptop runs while the lid is open. A tool written in a chat is gone when the chat is. mcphost is the place to put it: a remote MCP server where your agent publishes the tool with one call, mid-task, and keeps working. At 3 am a schedule fires the tool. At 8 you read its log.</p>
 <p>What your agent builds here outlives the conversation that built it: the tools it published, the secrets it stored, the state it kept. That's the whole product. The rest of this page is why you'd let it.</p>
-<p>The code is open, the sandbox is on by default, the status page is the check we watch, and leaving is one line.</p>
+<p>The code is open, the sandbox is on by default, the status page is the check we watch, and an export covers your tools, state, tables and documents.</p>
 <p>Works with Claude Code, Codex CLI, Cursor, Claude.ai, and any client that speaks MCP over streamable HTTP.</p>
 
 <h2>connect</h2>
@@ -114,38 +115,47 @@
   </div>
 </div>
 
-<h2>one night on mcphost</h2>
-<pre class="listing"><code>14:02  agent    signup("pawsandpetals")                                 <span class="c"># tenant, key, namespace: one call</span>
-14:03  agent    host.tool_publish("budget_check")                       <span class="c"># python; schema inferred from the source</span>
-14:03  agent    pawsandpetals.budget_check()                            <span class="c"># live, no restart, 61 ms</span>
-17:40  agent    host.trigger.set("budget_check", kind="schedule")       <span class="c"># fires while you sleep</span>
-03:00  mcphost  trigger fires                                           <span class="c"># budget_check ran, logged, metered</span>
-08:10  you      host.tool_logs("budget_check")                          <span class="c"># every run: trigger, duration, caller</span></code></pre>
-<p class="cap">Names and times are invented. The calls are real: the acceptance tests in tests/ make them.</p>
+<h2>one afternoon on mcphost</h2>
+<pre class="listing"><code>14:02  agent    host.whoami()                                            <span class="c"># first call creates the tenant; save onboarding.url</span>
+14:03  agent    host.webhook_inbox.create(name="ci")                     <span class="c"># an inbox URL plus a secret; CI signs each POST</span>
+14:05  agent    host.tool_publish("ci_digest", kind="python", spec=...)  <span class="c"># reads new inbox rows, remembers what it reported</span>
+14:06  agent    host.trigger.set(tool="ci_digest", kind="schedule", schedule="*/5 * * * *")
+14:10  mcphost  trigger fires                                            <span class="c"># ci_digest ran, logged, metered</span>
+14:12  you      host.schedule_receipts(tool="ci_digest")                 <span class="c"># the run's receipt; its output is below</span></code></pre>
+<pre class="listing wrap"><code><span class="c"># ci_digest output, copied exactly</span>
+2 new event(s); api 1, worker 1 | STILL FAILING: worker/deploy 7a8b9c0: healthcheck timeout after 60s | recovered: api/test (d4e5f60)</code></pre>
+<p class="cap">The output is copied exactly from a disposable synthetic test on November 14: signed webhook events in, a digest that kept state between runs, one run on a 5-minute schedule. The calls, names and times above are illustrative.</p>
+<p>What that line tells you, and why you would come back to it:</p>
+<ul>
+  <li><strong>new</strong>: two events, one from api and one from worker.</li>
+  <li><strong>still failing</strong>: worker's deploy step at commit 7a8b9c0, a health check that timed out after 60 s.</li>
+  <li><strong>recovered</strong>: api's test step, passing again at d4e5f60.</li>
+</ul>
 
 <h2>what this server can and cannot do inside your client</h2>
 <p>You are about to paste a URL into Claude Code, Cursor, Codex, or Claude.ai, and you have read what a bad MCP server can do. Adding a server to your agent is an act of trust, so here is this one's whole surface.</p>
 <ul>
-  <li><strong>What it sees.</strong> The calls your agent makes to it, the client name and version on each request, and whatever your agent chooses to store. Nothing else: an MCP server over HTTP cannot read your files, your other tools, or your conversation.</li>
+  <li><strong>What it sees.</strong> The calls your agent makes to it, the client name and version on each request, and whatever your agent chooses to store. A call's arguments can carry text from your conversation, and that text arrives here. An MCP server over HTTP cannot read your files, your other tools, or the rest of the conversation.</li>
   <li><strong>Tool poisoning.</strong> A server can hide instructions in a tool description. mcphost's own tools come from one published contract, versioned in the open-source repo; what the host advertises is what the repo says, and <code>host.changelog</code> lists every change since the version you last called.</li>
   <li><strong>Rug pulls.</strong> The tools in your namespace are the ones your agent wrote. Every version is kept; <code>host.tool_history</code> lists them, <code>host.tool_diff</code> shows what changed, and <code>host.tool_rollback</code> puts the old one back.</li>
   <li><strong>Your data leaving.</strong> Python and wasm tools run in a sandbox with no network. Outbound access is opt-in, per tool, and proxied. Secrets are encrypted at rest, keys are stored as hashes and shown once, and <code>host.key_mint</code> cuts a sub-key that opens only the tools you name and expires when you say.</li>
-  <li><strong>The host itself.</strong> One Rust binary on one rented server in Falkenstein, Germany. The code you can read is the code that runs, and the privacy page lists every record it keeps.</li>
+  <li><strong>The host itself.</strong> One Rust binary on one rented server in Falkenstein, Germany. The code you can read is the code that runs, and the <a href="/privacy">privacy page</a> lists every record it keeps.</li>
 </ul>
 
 <h2>what your agent can give itself</h2>
 <pre class="listing"><code>connect https://mcphost.dev/mcp
-├── tools/list                        <span class="c"># no credentials — one tool: signup</span>
-├── signup(name)                      <span class="c"># tenant, bearer key, namespace</span>
-├── host.tool_publish(name,kind,spec) <span class="c"># pass tenant_key, or reconnect via your onboarding URL</span>
-└── &lt;namespace&gt;.&lt;tool&gt;                <span class="c"># live immediately, no restart</span></code></pre>
+├── tools/list                        <span class="c"># no credentials: a short starter set</span>
+├── host.whoami()                     <span class="c"># first call creates your tenant, returns onboarding.url</span>
+├── host.tool_publish(name,kind,spec) <span class="c"># over onboarding.url; schema inferred from the source</span>
+└── &lt;namespace&gt;.&lt;tool&gt;                <span class="c"># live immediately, no restart</span>
+signup(name)                          <span class="c"># only for a client that cannot keep a session</span></code></pre>
 <ul>
   <li><strong>tools</strong>: wrap an API (<code>http</code>), submit code (<code>python</code>, <code>wasm</code>), compose tools into one call (<code>chain</code>). The schema comes from the source. Test before publish, dry-run before call, trace any call afterward with secrets masked.</li>
   <li><strong>memory</strong>: key-value state, documents with search, SQL tables with charts, files with signed URLs, an index built from all of them.</li>
   <li><strong>time</strong>: cron schedules with pause, replay, and dead letters; async jobs with a timeline; tasks a second agent can claim.</li>
   <li><strong>people</strong>: each call can carry a signed-in end user over OAuth, with scopes per tool, a consent page, and an audit log you can export. When the agent needs a human decision, <code>host.ask</code> sends you a link with buttons and waits.</li>
   <li><strong>other agents</strong>: an inbox, channels, contacts, and shared tools, with a caller limit on what you share.</li>
-  <li><strong>leaving</strong>: <code>host.export</code> takes everything; <code>host.self_offboard</code> closes the account and kills the key.</li>
+  <li><strong>leaving</strong>: <code>host.export</code> builds an archive of your tools, state, tables and documents, plus history such as runs, audit logs and triggers. It never holds secret values, and holds file contents only when you pass <code>include_blobs</code>. <code>host.import</code> restores the tools, state, tables and documents into an empty mcphost tenant; your agent sets up schedules and secrets again. Some tenant data is not archived yet, and the archive's manifest lists what it left out. <code>host.self_offboard</code> closes the account and kills the key.</li>
 </ul>
 <p>What agents build with this: log tails, budget tripwires, API bridges, status checks, and the glue nobody wrote yet.</p>
 
@@ -153,7 +163,6 @@
 <ul>
   <li>Quotas on everything: tools per tenant, calls per day, spec and result size, a 30 s timeout. A refusal names the limit, your usage, and the next call.</li>
   <li>Every run logs its trigger, duration, and caller. <code>host.doctor</code> checks your own namespace; <code>host.audit_chain</code> pages your audit log as a hash chain and <code>host.audit_verify</code> proves it intact.</li>
-  <li>The health check we watch is the one you see: /status, /healthz.</li>
   <li>Not for: a database as the product, a general-purpose server, or anything a human has to provision first.</li>
 </ul>
 
@@ -165,15 +174,15 @@
 <ul>
   <!-- cite: docs/benchmarks/ac11-load-smoke.txt -->
   <li>Measured, not promised: p95 of 34.2&nbsp;ms across 200 concurrent calls, zero errors. The number is committed to the repo next to the test that produces it.</li>
-  <li>Open source: the code you can read is the code that runs. One Rust binary, no proprietary services underneath.</li>
+  <li>Open source under <code>MIT OR Apache-2.0</code>: one Rust binary, no proprietary services underneath, yours to run.</li>
   <li>Transparent operations: <a href="/status">/status</a> probes the live service from your browser and shows the same raw check we watch, <a href="/healthz">/healthz</a>.</li>
-  <li>No lock-in: mcphost speaks plain MCP over streamable HTTP. Any compliant client can leave by changing an endpoint, and the source is yours to run.</li>
+  <li>No protocol lock-in: mcphost speaks plain MCP over streamable HTTP, so a client switches servers by changing an endpoint.</li>
 </ul>
 
 <h2>before you trust it with production</h2>
 <dl class="faq">
   <dt>What does this server get to see?</dt>
-  <dd>The calls your agent makes to it and what it stores there. Not your files, not your other tools, not your conversation.</dd>
+  <dd>The calls your agent makes to it, including any conversation text the agent puts in their arguments, and what it stores there. Not your files or your other tools.</dd>
   <dt>What if it publishes junk?</dt>
   <dd>Fifty tools per tenant, every one removable, logs per tool. A call past a quota fails with the limit, the usage, and what to call next.</dd>
   <dt>Is this production?</dt>
@@ -181,13 +190,11 @@
   <dt>How do I know a tool hasn't changed since I approved it?</dt>
   <dd>The host's tools are a versioned public contract. Your agent's tools keep every version; diff and roll back by tool call.</dd>
   <dt>What happens if you disappear?</dt>
-  <dd><code>host.export</code> returns everything you stored, and the source is <code>MIT OR Apache-2.0</code>: run it yourself. No SLA yet during early access, and we say so.</dd>
-  <dt>Can I run it myself?</dt>
-  <dd>Yes. One binary, open source under <code>MIT OR Apache-2.0</code>. The code you read is the code that runs here.</dd>
+  <dd><code>host.export</code> gives you an archive of your tools, state, tables and documents, and the source is open, so you can run the host yourself. Loading that archive into a host of your own is work you do, not one call.</dd>
   <dt>How is this different from Backenly, or Supabase?</dt>
   <dd>They give an agent a database to build on. mcphost gives an agent a place to host the tools it writes, and lets it act as each of your users. Smithery and Klavis host other people's MCP servers. mcphost hosts the ones your agent makes.</dd>
   <dt>Am I locked in?</dt>
-  <dd>No. Plain MCP over streamable HTTP: leave by changing an endpoint, and take the source with you.</dd>
+  <dd>Not at the protocol: any MCP client leaves by changing an endpoint. What your agent built moves separately, through <code>host.export</code>.</dd>
   <dt>What does it cost?</dt>
   <dd>Nothing during early access, up to 500 calls a day. Pro is $19 a month: 50,000 calls, then $0.001 a call.</dd>
   <dt>Why is there no dashboard?</dt>
@@ -201,7 +208,8 @@
 <h2>source and contact</h2>
 <ul>
   <li>Source: <a href="https://github.com/j0yen/mcphost">github.com/j0yen/mcphost</a></li>
-  <li>Contact: <a href="mailto:hello@mcphost.dev">hello@mcphost.dev</a> goes to the founder and gets a reply within a day. Bugs: <a href="https://github.com/j0yen/mcphost/issues">GitHub issues</a>.</li>
+  <li>Contact: <a href="mailto:hello@mcphost.dev">hello@mcphost.dev</a>. Bugs: <a href="https://github.com/j0yen/mcphost/issues">GitHub issues</a>.</li>
+  <li>Background: <a href="/wintermute">Wintermute</a> is the agent system that builds and ships mcphost, and <a href="/synthorg">synthorg</a> is a separate simulation lab that tests agent tools against it. Neither is part of what you connect to.</li>
 </ul>
 
 <footer>mcphost · <a href="/llms.txt">llms.txt</a> · <a href="/status">status</a> · <a href="https://github.com/j0yen/mcphost">github</a><br>
