@@ -25,6 +25,8 @@ mod oauthclient;
 mod promptkind;
 #[path = "support/pysdk.rs"]
 mod pysdk;
+#[path = "support/qprim.rs"]
+mod qprim;
 #[path = "support/serve.rs"]
 mod serve;
 
@@ -796,6 +798,22 @@ mod oschv_ac03_state_values_generated_validate;
 mod oschv_ac04_corpus_still_validates_diff_widened;
 #[path = "oschv_ac05_declared_output_untyped_is_opaque.rs"]
 mod oschv_ac05_declared_output_untyped_is_opaque;
+#[path = "outcov_ac01a_coverage_report.rs"]
+mod outcov_ac01a_coverage_report;
+#[path = "outcov_ac01b_shard_report_panic.rs"]
+mod outcov_ac01b_shard_report_panic;
+#[path = "outcov_ac02_corpus_verdict_is_the_same_everywhere.rs"]
+mod outcov_ac02_corpus_verdict_is_the_same_everywhere;
+#[path = "outcov_ac03_concurrency_cap_holds.rs"]
+mod outcov_ac03_concurrency_cap_holds;
+#[path = "outcov_ac04_bad_items_named_and_ceilings_name_themselves.rs"]
+mod outcov_ac04_bad_items_named_and_ceilings_name_themselves;
+#[path = "outcov_ac05_claim_is_atomic_and_orphans_recover.rs"]
+mod outcov_ac05_claim_is_atomic_and_orphans_recover;
+#[path = "outcov_ac06_pause_drain_delete_and_prune.rs"]
+mod outcov_ac06_pause_drain_delete_and_prune;
+#[path = "outcov_ac07_isolation_and_error_codes.rs"]
+mod outcov_ac07_isolation_and_error_codes;
 #[path = "outsch_ac01_oneof_budget_falsifier.rs"]
 mod outsch_ac01_oneof_budget_falsifier;
 #[path = "outsch_ac03_contract_dump_marks_aliases_and_outputs.rs"]
@@ -1014,21 +1032,3 @@ mod pysdk_ac05_contract_skew_warns_once_or_raises;
 mod pysdk_ac06_result_shape_error_and_extra_fields;
 #[path = "pysdk_ac07_ci_diff_fails_on_stale_sdk.rs"]
 mod pysdk_ac07_ci_diff_fails_on_stale_sdk;
-#[path = "qdiag_ac01_column_typo_fuzzy_covered_hint.rs"]
-mod qdiag_ac01_column_typo_fuzzy_covered_hint;
-#[path = "qdiag_ac02_table_typo_fuzzy_covered_hint.rs"]
-mod qdiag_ac02_table_typo_fuzzy_covered_hint;
-#[path = "qdiag_ac03_zero_row_value_absent_hint_and_latency.rs"]
-mod qdiag_ac03_zero_row_value_absent_hint_and_latency;
-#[path = "qdiag_ac04_successful_nonempty_diagnosis_and_hint_null.rs"]
-mod qdiag_ac04_successful_nonempty_diagnosis_and_hint_null;
-#[path = "qdiag_ac05_query_diagnose_tool_tenant_scoped.rs"]
-mod qdiag_ac05_query_diagnose_tool_tenant_scoped;
-#[path = "qdiag_ac06_query_stats_counts_and_percentiles.rs"]
-mod qdiag_ac06_query_stats_counts_and_percentiles;
-#[path = "qdiag_ac07_description_annotation_offers_candidate.rs"]
-mod qdiag_ac07_description_annotation_offers_candidate;
-#[path = "qdiag_ac08_footprint_columns_est_tokens.rs"]
-mod qdiag_ac08_footprint_columns_est_tokens;
-#[path = "qdiag_ac11_ten_concurrent_refused_queries_all_hinted.rs"]
-mod qdiag_ac11_ten_concurrent_refused_queries_all_hinted;

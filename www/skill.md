@@ -147,6 +147,7 @@ One line per family; `host.help.get(name)` describes a verb. Callable before you
 - `host.org.digest.*` (2): send, set
 - `host.policy.*` (3): attrs_set, list, set
 - `host.probe.*` (1): progress
+- `host.queue.*` (8): create, delete, drain, list, pause, push, resume, stats
 - `host.registry.*` (1): publish (alias host.registry_publish)
 - `host.runs.*` (6): cancel, get, list, part, purge, wait
 - `host.secret.*` (3): leak_test, list (alias host.secret_list), set (alias host.secret_set)
@@ -215,6 +216,10 @@ Ceilings the plan enforces, free then pro (a call over one is refused, never cli
 - `perf_echo_p95_ms`: free 150 · pro 100
 - `perf_http_p95_ms`: free 800 · pro 500
 - `perf_python_cold_p95_ms`: free 1500 · pro 800
+- `queue_concurrency_max`: free 2 · pro 10
+- `queue_item_bytes_max`: free 4096 · pro 65536
+- `queue_items_max`: free 1000 · pro 50000
+- `queues_max`: free 2 · pro 20
 - `receipts_retention_days`: free 7 · pro 30
 - `recipients_per_msg_max`: free 5 · pro 20
 - `resource_read_bytes_max`: free 1048576 · pro 1048576
@@ -447,6 +452,9 @@ What to do next for each code the host returns (`host.errors` has the full rows)
 - `provider_discovery_failed` (upstream_fault): Check the issuer URL serves a discovery document, then retry.
 - `provider_not_found` (agent_fault): Register an OIDC provider first.
 - `provider_unavailable` (host_fault): The host has no OAuth client for this provider yet; the operator sets its MCPHOST_CONNECT_<PROVIDER>_CLIENT_ID and _CLIENT_SECRET (host.connect.providers shows the reason).
+- `queue_active` (host_refusal): Pause or drain the queue first, then delete it.
+- `queue_not_accepting` (host_refusal): The queue is draining or drained and takes no new items; create another queue to push to.
+- `queue_not_found` (agent_fault): List this tenant's queues with host.queue.list and use a name that exists.
 - `quota_blob_bytes` (plan_limit): Delete blobs or move to a plan with a higher blob_bytes_max; data.limit is the plan's maximum.
 - `quota_caller` (plan_limit): The caller exceeded its calls_per_day limit for this shared tool; retry after the daily reset.
 - `quota_docs` (plan_limit): Delete a document or move to a plan with a higher docs_max.

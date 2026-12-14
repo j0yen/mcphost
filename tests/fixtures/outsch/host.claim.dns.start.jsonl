@@ -1,0 +1,2 @@
+{"method":"dns","next":{"arguments":{"domain":"acme.dev"},"call":"host.claim.dns.check"},"record":"_mcphost.acme.dev","type":"TXT","value":"mcphost-verify=2aceb091cc7cefea9a37849f565478f3c8784c90623ba2f48d3688c89e151a90"}
+{"method":"dns","next":{"arguments":{"domain":"example.com"},"call":"host.claim.dns.check"},"record":"_mcphost.example.com","type":"TXT","value":"mcphost-verify=0fffc1780097f28c8bbb1d0516024a4ba79e870af0b53381afb3717575da191b"}

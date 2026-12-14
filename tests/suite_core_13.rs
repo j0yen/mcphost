@@ -13,6 +13,8 @@ mod assertion;
 mod dryspt_lint;
 #[path = "support/oauth.rs"]
 mod oauth;
+#[path = "support/tssdk.rs"]
+mod tssdk;
 #[path = "support/uprg.rs"]
 mod uprg;
 #[path = "support/vbd_calls.rs"]
@@ -22,6 +24,36 @@ mod xlinks;
 #[path = "support/xlinks_cli.rs"]
 mod xlinks_cli;
 
+#[path = "tsql_ac01_exec_refuses_escape_statements.rs"]
+mod tsql_ac01_exec_refuses_escape_statements;
+#[path = "tsql_ac02_update_one_row_dry_run_and_append_after.rs"]
+mod tsql_ac02_update_one_row_dry_run_and_append_after;
+#[path = "tsql_ac03_where_less_delete_and_update_refused.rs"]
+mod tsql_ac03_where_less_delete_and_update_refused;
+#[path = "tsql_ac05_quota_and_concurrency.rs"]
+mod tsql_ac05_quota_and_concurrency;
+#[path = "tsql_ac06_find_by_example.rs"]
+mod tsql_ac06_find_by_example;
+#[path = "tssdk_ac01_no_override_table.rs"]
+mod tssdk_ac01_no_override_table;
+#[path = "tssdk_ac02_build_test_tsc_and_header.rs"]
+mod tssdk_ac02_build_test_tsc_and_header;
+#[path = "tssdk_ac03_invalid_args_rejected_before_fetch.rs"]
+mod tssdk_ac03_invalid_args_rejected_before_fetch;
+#[path = "tssdk_ac04_error_codes_are_typed_errors.rs"]
+mod tssdk_ac04_error_codes_are_typed_errors;
+#[path = "tssdk_ac05_contract_skew_warns_once_or_throws.rs"]
+mod tssdk_ac05_contract_skew_warns_once_or_throws;
+#[path = "tssdk_ac06_ir_parity_with_python_generator.rs"]
+mod tssdk_ac06_ir_parity_with_python_generator;
+#[path = "tssdk_ac07_ci_diff_fails_on_stale_sdk.rs"]
+mod tssdk_ac07_ci_diff_fails_on_stale_sdk;
+#[path = "tssdk_ac08_tool_that_is_a_family_prefix.rs"]
+mod tssdk_ac08_tool_that_is_a_family_prefix;
+#[path = "tsvr_ac01_unknown_column_names_declared.rs"]
+mod tsvr_ac01_unknown_column_names_declared;
+#[path = "tsvr_ac02_type_mismatch_names_accepted_shape.rs"]
+mod tsvr_ac02_type_mismatch_names_accepted_shape;
 #[path = "ttfs_ac01_onboarding_7d_reads_external_stamps.rs"]
 mod ttfs_ac01_onboarding_7d_reads_external_stamps;
 #[path = "ttfs_ac02_whoami_activation_first_call_only.rs"]

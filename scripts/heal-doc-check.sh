@@ -94,7 +94,9 @@ m = re.search(r"heal_actions! \{(.*?)\n\}", text, re.S)
 if not m:
     print("heal-doc-check.sh: could not find heal_actions! in " + source_path, file=sys.stderr)
     sys.exit(2)
-rows = re.findall(r'^\s*\w+ => \("(\w+)", (\d+), "(.*)"\),$', m.group(1), re.M)
+# A name spelled `concat!("a", "b")` in the source is the literal "ab".
+body = re.sub(r'concat!\(\s*((?:"[^"]*"\s*,?\s*)+)\)', lambda c: '"' + "".join(re.findall(r'"([^"]*)"', c.group(1))) + '"', m.group(1))
+rows = re.findall(r'^\s*\w+ => \("(\w+)", (\d+), "(.*)"\),$', body, re.M)
 if not rows:
     print("heal-doc-check.sh: no actions parsed from " + source_path, file=sys.stderr)
     sys.exit(2)

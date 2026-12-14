@@ -1,9 +1,9 @@
 {
   "schema": "autobuilder.intent_card.v1",
-  "prd_source": "/home/jsy/Documents/PRDs/build-queue/PRD-mcphost-table-sql-exec-and-grammar.md",
-  "intent_slug": "mcphost-table-sql-exec-and-grammar",
-  "root_motivation": "WHO: the agent keeping a user's table current, and the owner who says 'mark order 17 shipped'. WHAT: one DML verb, one by-example verb, and refusals that name the position and the allowed grammar. WHY: the only write today is host.table.append, so correcting one row means a duplicate or a drop and recreate, and a refusal names nothing the agent may send instead.",
-  "user_persona": "An agent that already writes GROUP BY for a recipe and sends host.table.exec(sql='UPDATE orders SET status=... WHERE id=17'), or a SQL-averse persona calling host.table.find(table, where), or a python tool calling mcphost.table.exec.",
+  "prd_source": "/home/jsy/Documents/PRDs/build-queue/PRD-mcphost-outsch-ac01-coverage-diagnosable.md",
+  "intent_slug": "mcphost-outsch-ac01-coverage-diagnosable",
+  "root_motivation": "**Who:** the wm-build daemon and the coder it forces after a red CI; the human who reads a red PR to learn why. **What:** a red PR has to tell its coder which tools lack corpus rows, and the gate has to say the same thing on a shard as on a laptop. **Why not today** (read at `origin/main` 6c0de782): - `outsch_rows` (`tests/common/mod.rs:199-240`) unions `tests/fixtures/outsch` with `target/outsch`, which `outsch_capture` (`mod.rs:150-197`) fills while other tests run. Coverage therefore depends on which tests ran before this one in the same target dir: a full local suite fills it, a core shard (`ci-test-partition.sh core-shard N 5`, `CORE_SHARDS` at line 119) fills a slice. - Committed fixtures cover 192 of 256 registered tools on main (75.0 %, below the 80 % the test at `tests/outsch_ac01_oneof_budget_falsifier.rs:58` demands) and 192 of 264 at bf9e7cb3 (72.7 %). Main is green only because a CI shard captures the missing 13 or more (205 = \u23080.8 \u00d7 256\u2309 needed, 192 committed); th...",
+  "user_persona": "An agent with a batch and a tool that takes one item: it creates a queue over the tool, pushes up to 1 000 items per call, reads stats next session, and pauses, resumes, drains or deletes the queue; the host runs the items as ordinary trigger=queue runs within the queue's concurrency and the plan's jobs_concurrent.",
   "unfakeable_metric": {
     "name": "acceptance_tests_passing_count",
     "lower_is_better": false,
@@ -14,57 +14,58 @@
     {
       "id": "AC1",
       "level": "MUST",
-      "description": "Given `host.table.exec` statements containing `ATTACH`, `PRAGMA`, `load_extension(...)`, `readfile(...)`, a `CREATE TRIGGER`, or an INSERT whose subquery is not a plain SELECT, When each runs, Then each is refused `table_exec_rejected` and the tenant's file, schema and pragmas are unchanged.",
-      "test": "tests/tsql_ac01_exec_refuses_escape_statements.rs"
+      "description": "Given `coverage_report` over 10 registered tools with rows for 7, When it returns, Then it is `Err` naming the 3 uncovered tools and `7/10`; with rows for 8 and the other 2 in `GAPS.txt` it is `Ok`; Given a `--nocapture`-format log and a `---- <test> stdout ----` log, When `ci-shard-report.sh` runs, Then `FAILED <test>` is followed by the first panic message, also in `$GITHUB_STEP_SUMMARY`, cut to 2 000 bytes; with no panic text the FAILED line stands alone.",
+      "test": "tests/outcov_ac01a_coverage_report.rs"
     },
     {
       "id": "AC2",
       "level": "MUST",
-      "description": "Given a table with 3 rows, When `host.table.exec(sql=\"UPDATE t SET a=1 WHERE id=2\")` runs, Then the response is `{changed: 1, table: \"t\"}`, a following `host.table.query` shows the change, `bump_change_counter` ran with `rewrite=true`, a `dry_run` call changes nothing, and a `host.table.append` right after succeeds (`query_only` not left on).",
-      "test": "tests/tsql_ac02_update_one_row_dry_run_and_append_after.rs"
+      "description": "Given `target/outsch` empty, partial and full, When the coverage and branch-budget tests run, Then all three verdicts match and an invalid captured row fails the latter; 30 of 50 covered, the 20 in `GAPS.txt`, is `Err`; Given the repo, Then fixtures cover `ceil(0.8 \u00d7 registered)` tools, each `GAPS.txt` line has a reason, each `host.queue.*` tool has a captured fixture, and only the branch-budget test and `outcov_ac02_*.rs` call `outsch_rows(`. Depends-on: AC 1, AC 3-7",
+      "test": "tests/outcov_ac02_corpus_verdict_is_the_same_everywhere.rs"
     },
     {
       "id": "AC3",
       "level": "MUST",
-      "description": "Given `DELETE FROM t` without WHERE, When exec runs, Then it is refused `table_exec_rejected` with `data.allowed` containing `DELETE FROM <table> WHERE \u2026` and no row is deleted.",
-      "test": "tests/tsql_ac03_where_less_delete_and_update_refused.rs"
+      "description": "Given a queue with `concurrency: 2` and 10 pushed items whose consumer sleeps 2 s, When `stats` is polled every 200 ms for 3 s, Then `running` reaches 2 and never exceeds it, the four counts sum to 10 at every poll, and `host.runs.list {trigger: \"queue\"}` never shows more than 2 runs `queued` or `running`; Given `jobs_concurrent: 1`, Then at most one is `running` at any poll.",
+      "test": "tests/outcov_ac03_concurrency_cap_holds.rs"
     },
     {
       "id": "AC4",
       "level": "MUST",
-      "description": "Given `SELEC * FROM t`, When `host.table.query` runs, Then the refusal carries `data.line = 1`, `data.column = 1` and `data.allowed` equal to `allowed_statement_forms()`; a test parses each `allowed` form back to a statement kind and asserts the set equals the validator's accepted set.",
-      "test": "tests/tsql_ac04_refusal_carries_position_and_generated_grammar.rs"
+      "description": "Given a paused queue and a push of 1 000 items where items 3 and 500 break the consumer's schema, When it returns, Then `accepted` is 998, `rejected` names indexes 3 and 500, and the 998 sit `pending` in push order; Given a free tenant with 2 queues, When a third `create` runs, Then `quota_exceeded` with `data.limit {name: \"queues_max\", value: 2}` matching `limits.plan.queues_max`, and a push past `queue_items_max` inserts nothing and names it. Depends-on: AC 3",
+      "test": "tests/outcov_ac04_bad_items_named_and_ceilings_name_themselves.rs"
     },
     {
       "id": "AC5",
       "level": "MUST",
-      "description": "Given a plan with `table_rows_max` reached, When exec runs an INSERT, Then `quota_exceeded` names `table_rows_max` with the same `data` keys `table_append` uses; Given two concurrent exec calls on the same row, Then both complete and `changed` sums to 2.",
-      "test": "tests/tsql_ac05_quota_and_concurrency.rs"
+      "description": "Given two dispatcher ticks invoked concurrently over the same pending item, When both run, Then exactly one `runs` row exists for it and the item is `running` once; Given a `running` item whose run row is missing, Then the next tick returns it to `pending`. Depends-on: AC 3",
+      "test": "tests/outcov_ac05_claim_is_atomic_and_orphans_recover.rs"
     },
     {
       "id": "AC6",
       "level": "MUST",
-      "description": "Given `host.table.find(table=\"t\", where={\"amount\": {\">\": 500}, \"status\": \"open\"})`, When it runs, Then rows match the parameterised SELECT and `data.sql` shows it; Given an unknown operator `\"~\"`, Then the refusal lists `allowed_operators` and the table's columns.",
-      "test": "tests/tsql_ac06_find_by_example.rs"
+      "description": "Given 4 running items, When `pause` is called, Then none starts within 3 ticks and `resume` starts the next within 2 s; Given `drain` on an empty active queue, Then it is `drained` and a `push` answers `queue_not_accepting`; Given `delete` on a drained, a paused and an active queue, Then the first two vanish and the third answers `queue_active`; Given `done` items past retention, Then the prune removes them and keeps `pending` and `running` ones. Depends-on: AC 3",
+      "test": "tests/outcov_ac06_pause_drain_delete_and_prune.rs"
     },
     {
       "id": "AC7",
       "level": "MUST",
-      "description": "Given a python tool calling `mcphost.table.exec(\"INSERT INTO t (id,a) VALUES (9,1)\")`, When called via `host.tool_call`, Then the row exists and `host.table.query_log` shows `statement_kind: insert, changed: 1`.",
-      "test": "tests/tsql_ac07_python_exec.rs"
+      "description": "Given tenant B's queue name, When tenant A calls any `host.queue.*` verb that takes `name`, `create` excepted, with it, Then `queue_not_found`; Given a `consumer_tool` A never published, When `create` runs, Then `tool_not_found`; and the three new codes appear in `host.errors` (`error_registry`, `errors.json`). Depends-on: AC 3",
+      "test": "tests/outcov_ac07_isolation_and_error_codes.rs"
     },
     {
       "id": "AC8",
       "level": "MUST",
-      "description": "Given prod after deploy, When the joe-test tenant runs `host.table.exec` with a one-row UPDATE through the MCP endpoint, Then `changed` is 1 and `host.table.query_log(limit=1)` returns that statement (Live; evidence: `examples/database-in-a-minute/proof.sh --exec-check`, a mode this PRD's builder adds, key read from the tenant env file, never printed) [deferred: Live, operator-provisioned prod run]",
-      "test": "examples/database-in-a-minute/proof.sh"
+      "description": "Given prod after deploy, When `tests/qprim_ac08_live_prod_push_20_drains.rs` publishes the echo tool on a synthetic tenant, creates a queue, pushes 20 items, calls `drain`, and polls `stats` for up to 60 s, Then `done` is 20, `state` is `drained` and the tenant is offboarded; Depends-on: AC 3 (Live; evidence: `MCPHOST_LIVE=1 MCPHOST_URL=https://mcphost.dev cargo test --test qprim_ac08_live_prod_push_20_drains`) - iter_log: 2026-11-12 amended by /dream (joe:2026-11-05) \u2014 AC 2 shortened under...",
+      "test": "deferred: Live (prod; evidence: MCPHOST_LIVE=1 MCPHOST_URL=https://mcphost.dev cargo test --test qprim_ac08_live_prod_push_20_drains)"
     }
   ],
   "scope": [
-    "src/table/exec.rs (allowed_statement_forms, validate_exec_structure, table_exec); src/table/find.rs (by-example compile, table_find); src/tables.rs (table_exec_rejected, positioned refusals, query-log statement_kind/changed); src/handler.rs, src/handler/arms.rs, src/dispatch_table.rs, src/write_verbs.rs (host.table.exec dry run), src/kinds/python.rs (mcphost.table.exec/find); descriptors, output schemas, generated contracts, docs, SDKs, llms.txt; examples/database-in-a-minute/proof.sh --exec-check."
+    "migrations/0141_queues.sql (queues, queue_items); src/queues.rs (the eight host.queue.* verbs, the dispatcher tick); src/db/queues.rs (claim, reconcile, push, state moves); src/runs.rs (consumer_validator); src/run_enums.rs (RunTrigger::Queue); src/plans.rs (queues_max, queue_items_max, queue_concurrency_max, queue_item_bytes_max); src/retention.rs (queue_items policy row); src/handler.rs, src/handler/arms.rs, src/dispatch_table.rs, src/write_verbs.rs, src/paged.rs, src/host_args.rs (registration); generated contracts, docs, SDK errors and the osreach sweep seeds.",
+    "tests/common/mod.rs (outsch_committed_rows, outsch_rows with directory parameters, coverage_report, branch_budget_verdict), tests/fixtures/outsch/ (captured fixtures, GAPS.txt register), tests/fixtures/ci-logs/, scripts/ci-shard-report.sh (first panic message after FAILED)."
   ],
   "non_goals": [
-    "DDL through SQL; multi-statement batches; cross-tenant joins; transactions spanning calls; the llms.txt recipe example; the AC 8 prod run (operator-provisioned, deferred)."
+    "Retries, backoff and dead letters; result collection; outbound notification; priority lanes; emitting the queue.drained event; the AC 8 prod read (operator-provisioned, deferred)."
   ],
   "hard_constraints": {
     "rust_edition": "2024",
@@ -73,55 +74,56 @@
     "max_deps": null,
     "msrv": null,
     "additional": {
+      "one_migration": "One migration at the next free number (0141), two new tables, compat: previous; runs gains no column.",
       "no_version_bump": "No version file is bumped; wm-build land bumps and tags.",
-      "one_grammar": "allowed_statement_forms() is the only list of exec statement forms; the validator, the refusal data.allowed and the tests read it.",
-      "query_only_restored": "QueryOnlyGuard restores PRAGMA query_only on every exit path."
+      "claim_is_one_closure": "The item claim and the runs insert happen in one with_conn closure, never across two.",
+      "states_from_registry": "Queue state strings come from QueueState::as_str(), never literals."
     }
   },
   "five_whys_trace": [
     {
       "why": 1,
-      "q": "Why does an agent duplicate or recreate a table to fix a row?",
-      "a": "host.table.append only inserts whole rows and refuses a duplicate key."
+      "q": "Why does a batch of 100 items stay in the agent's session?",
+      "a": "The host has no container that owns N runs: runs::enqueue starts one run per call."
     },
     {
       "why": 2,
-      "q": "Why is there no update or delete?",
-      "a": "validate_query_structure accepts only Statement::Query, so the read guard doubled as the only write policy."
+      "q": "Why is the one-run-per-call shape a problem for 100 items?",
+      "a": "The agent keeps 100 run ids in its own context and paces them itself under the tenant-wide jobs_concurrent."
     },
     {
       "why": 3,
-      "q": "Why not widen the query verb?",
-      "a": "query runs under query_only with read guards; DML needs its own gate, quota check and change counter."
+      "q": "Why does a python loop not fix it?",
+      "a": "It hits the plan's tool-latency ceiling or job_max_s, and a chain's for_each is bounded by chain_fanout_max and is not durable or pausable."
     },
     {
       "why": 4,
-      "q": "Why do refusals not teach the agent?",
-      "a": "query_rejected carries a reason string with no position and no allowed set."
+      "q": "Why was the batch shape never tried?",
+      "a": "No recipe asks for it and no host verb offers it."
     },
     {
       "why": 5,
-      "q": "Why generate the grammar from the allowlist?",
-      "a": "a hand-written allowed list drifts from the validator, so one function feeds both and a test parses each form back."
+      "q": "Why build a primitive rather than a recipe?",
+      "a": "A host-side queue with counts, pacing and pause makes the batch durable, which only the host can provide."
     }
   ],
   "created_at": "2026-11-13T00:00:00Z",
   "ambiguities_resolved": [
     {
-      "question": "Upsert spelling: INSERT OR REPLACE as well as ON CONFLICT?",
-      "resolution": "Both are accepted, as SQLite accepts both."
+      "question": "Does an item run under the consumer tool's budget or a queue-level override?",
+      "resolution": "The tool's own; the queue adds no override."
     },
     {
-      "question": "Does find return the SQL it compiled?",
-      "resolution": "Yes: data.sql and data.params, plus total."
+      "question": "Which verbs does the dispatcher deliver from?",
+      "resolution": "active and draining queues; paused and drained queues are skipped, and a paused queue still reconciles finished items."
     },
     {
-      "question": "When is the table_rows_max ceiling checked for exec?",
-      "resolution": "After execution inside one BEGIN IMMEDIATE transaction, rolling back on excess."
+      "question": "How are the claim and the run insert kept exactly-once?",
+      "resolution": "One transaction in one with_conn closure that updates the item (status pending, queue active or draining, both caps) and inserts the runs row, so a reconcile cannot see a running item without its run."
     },
     {
-      "question": "Which error family does table_exec_rejected use?",
-      "resolution": "Storage, so shp_ac01 does not flag it as an unlisted Args refusal."
+      "question": "How does the osreach sweep reach verbs that need a tool and a queue?",
+      "resolution": "populate seeds a consumer tool and two queues; unreached count falls to 615 (cap lowered from 616)."
     }
   ]
 }
