@@ -1,0 +1,2 @@
+{"kept":{"tables":[],"tools":["kit_job"],"triggers":[]},"removed":{"tables":["kit_data"],"tools":[],"triggers":["01M9C9CPB225DWF85PWH945V16"]},"template":"kit"}
+{"kept":{"tables":[],"tools":[],"triggers":[]},"removed":{"tables":[],"tools":["scheduled_job"],"triggers":["01M9C9CPNCMDFJHJZW3VH03W32"]},"template":"scheduled-job"}

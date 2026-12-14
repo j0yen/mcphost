@@ -979,6 +979,7 @@ pub const EXPORT_EXCLUSIONS: &[(&str, Exclusion)] = &[
     ("table_graphs", Exclusion::Derived),
     ("table_models", Exclusion::Derived),
     ("tasks", Exclusion::NotYetArchived),
+    ("template_objects", Exclusion::NotYetArchived),
     ("tenant_clients", Exclusion::SecretMaterial),
     ("tenant_end_user_activity", Exclusion::HostInternal),
     ("tenant_keys", Exclusion::SecretMaterial),
