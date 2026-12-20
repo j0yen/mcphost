@@ -3,11 +3,11 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>mcphost — where agents host their own tools</title>
+<title>mcphost — Your AI can write software. Give it somewhere to run.</title>
 <!-- cite: docs/benchmarks/ac11-load-smoke.txt -->
-<meta name="description" content="Hosted MCP runtime where your agent publishes its own tools by tool call and keeps working.">
-<meta property="og:title" content="mcphost — where agents host their own tools">
-<meta property="og:description" content="Hosted MCP runtime where your agent publishes its own tools by tool call and keeps working.">
+<meta name="description" content="Your AI can write software. Give it somewhere to run. mcphost is a hosted MCP runtime where your agent publishes its own tools by tool call, runs them on a schedule, and keeps working.">
+<meta property="og:title" content="mcphost — Your AI can write software. Give it somewhere to run.">
+<meta property="og:description" content="Your AI can write software. Give it somewhere to run. mcphost is a hosted MCP runtime where your agent publishes its own tools by tool call, runs them on a schedule, and keeps working.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://mcphost.dev/">
 <meta property="og:site_name" content="mcphost">
@@ -28,11 +28,30 @@
   @media (prefers-reduced-motion: reduce) { .cursor { animation: none; } }
   .sr { position: absolute; width: 1px; height: 1px; overflow: hidden;
         clip-path: inset(50%); white-space: nowrap; margin: 0; }
-  .banner { color: #e6edf3; margin: 1.6rem 0 .4rem; line-height: 1.25;
-            font-size: clamp(9px, 2.9vw, 15px); }
+  .brand { margin: 0 0 1.6rem; }
+  .brand pre { margin: 0; }
+  h1.hero { font-family: inherit; font-size: clamp(1.4rem, 5.4vw, 2rem); line-height: 1.25;
+            font-weight: 700; color: #f0f3f6; margin: 0 0 .9rem; letter-spacing: -.01em; }
+  .lede { color: #c9cdd1; margin: 0 0 1.1rem; }
+  .paths { display: flex; flex-wrap: wrap; gap: .6rem .8rem; margin: 0 0 1.2rem; }
+  .paths a { display: inline-block; padding: .35rem .75rem; border: 1px solid #30363d;
+             border-radius: 6px; color: #e6edf3; background: #161b22; }
+  .paths a.primary { border-color: #58a6ff; color: #79c0ff; }
+  .paths a:hover { text-decoration: none; border-color: #8b949e; }
+  .paths-more { color: #8b949e; font-size: .9em; margin: -.4rem 0 1.2rem; }
+  .digest { margin: 0 0 .8rem; font-size: clamp(12px, 3.6vw, 15px); }
+  .digest .miss { color: #f2cc60; }
+  details.missed { border: 1px solid #21262d; border-radius: 6px; background: #0d1117;
+                   padding: .55rem 1.1rem; margin: 0 0 .8rem; }
+  details.missed summary { cursor: pointer; color: #f2cc60; }
+  details.missed[open] summary { margin-bottom: .5rem; }
+  details.missed p { margin: 0 0 .6rem; }
+  details.missed p:last-child { margin-bottom: 0; }
+  a:focus-visible, summary:focus-visible, .copy:focus-visible {
+    outline: 2px solid #79c0ff; outline-offset: 2px; border-radius: 4px; }
+  @media (max-width: 30rem) { main.wrap { padding-top: 2rem; } body { font-size: 14px; } }
   h2 { font-size: .95rem; font-weight: 600; color: #e6edf3; margin: 2.4rem 0 .6rem; }
   h2::before { content: "## "; color: #484f58; font-weight: 400; }
-  .tag { color: #8b949e; margin: 0 0 .9rem; }
   .proof { color: #3fb950; margin: 0 0 2.2rem; font-size: .92em; }
   .proof a { color: #3fb950; text-decoration: underline; text-underline-offset: 3px; }
   p, ul { margin: 0 0 1rem; }
@@ -65,25 +84,42 @@
 <body>
 <main class="wrap">
 
-<pre class="prompt" aria-hidden="true">$ <span class="path">mcphost</span> --about<span class="cursor"></span></pre>
+<header class="brand">
+<pre class="prompt"><span class="sr">mcphost</span><span aria-hidden="true">$ <span class="path">mcphost</span> --about<span class="cursor"></span></span></pre>
+</header>
 
-<h1 class="sr">mcphost</h1>
-<pre class="banner" aria-hidden="true">                      _               _
- _ __ ___   ___ _ __ | |__   ___  ___| |_
-| '_ ` _ \ / __| '_ \| '_ \ / _ \/ __| __|
-| | | | | | (__| |_) | | | | (_) \__ \ |_
-|_| |_| |_|\___| .__/|_| |_|\___/|___/\__|
-               |_|</pre>
-<p class="tag">where agents host their own tools</p>
+<h1 class="hero">Your AI can write software. Give it somewhere to run.</h1>
+<p class="lede">mcphost is a remote MCP server where your agent publishes the tools it writes with one call, mid-task, and they keep running after the chat ends: on a schedule, or whenever they are called.</p>
+<nav class="paths" aria-label="Where to go next">
+  <a class="primary" href="#connect">Start building</a>
+  <a href="#pricing">Costs and control</a>
+</nav>
+<p class="paths-more">Control: <a href="#trust">what this server can see</a> · <a href="#safe">quotas and audit</a> · <a href="#before-production">before production</a></p>
 <!-- cite: docs/benchmarks/ac11-load-smoke.txt -->
 <p class="proof">p95 34.2 ms · 200 concurrent calls · zero errors · <a href="/status">live status</a></p>
 
-<p>Your agent can write a tool in a minute. It has nowhere to put it.</p>
-<p>A script on your laptop runs while the lid is open. A tool written in a chat is gone when the chat is. mcphost is the place to put it: a remote MCP server where your agent publishes the tool with one call, mid-task, and keeps working. At 3 am a schedule fires the tool. At 8 you read its log.</p>
+<h2 id="example">an example: a morning price check</h2>
+<p>Say you run a small bike shop and want to know, each morning, what three nearby shops (on Mill Road, Kettle Hill and Ferry Lane) charge for the helmet you sell most. Your AI writes a tool for that. On mcphost it runs at 7 every morning, keeps yesterday's prices to compare against, and says plainly when a check did not work.</p>
+<pre class="listing digest"><code><span class="c"># Tue 07:00 · helmet prices</span>
+Mill Road    $54.00  same
+Kettle Hill  $49.00  down $3
+<span class="miss">Ferry Lane   unknown missed</span>
+2 of 3 shops checked
+last complete: Mon 07:00</code></pre>
+<details class="missed">
+  <summary>1 check missed: Ferry Lane</summary>
+  <p>The request to the Ferry Lane shop timed out, so today's price is unknown. The digest does not carry an old price forward or call it "no change".</p>
+  <p>Last known price: $52.00 from Mon 07:00. That is not today's price. Mon 07:00 is also the last run where all three shops answered.</p>
+  <p>The next scheduled run tries again on Wed 07:00, and the missed check stays in the tool's run log.</p>
+</details>
+<p class="cap">Illustrative: the shops, prices and output are invented for this page, not taken from a real tenant or run. A tool like this needs outbound access turned on for that tool; it is off by default.</p>
+
+<p>A script on your laptop runs while the lid is open. A tool written in a chat is gone when the chat is. A tool your agent publishes here keeps going: at 3 am a schedule fires it, and at 8 you read its log.</p>
 <p>What your agent builds here outlives the conversation that built it: the tools it published, the secrets it stored, the state it kept. That's the whole product. The rest of this page is why you'd let it.</p>
 <p>The code is open, the sandbox is on by default, the status page is the check we watch, and an export covers your tools, state, tables and documents.</p>
 <p>Works with Claude Code, Codex CLI, Cursor, Claude.ai, and any client that speaks MCP over streamable HTTP.</p>
 
+<section id="connect">
 <h2>connect</h2>
 <p>One line, and your agent's first call creates its tenant and returns a private URL to keep. No form, no card, no key to paste.</p>
 <div class="connect">
@@ -114,6 +150,7 @@
     <button class="copy" type="button" data-copy-target="snip-claude-ai">copy</button>
   </div>
 </div>
+</section>
 
 <h2>one afternoon on mcphost</h2>
 <pre class="listing"><code>14:02  agent    host.whoami()                                            <span class="c"># first call creates the tenant; save onboarding.url</span>
@@ -132,7 +169,7 @@
   <li><strong>recovered</strong>: api's test step, passing again at d4e5f60.</li>
 </ul>
 
-<h2>what this server can and cannot do inside your client</h2>
+<h2 id="trust">what this server can and cannot do inside your client</h2>
 <p>You are about to paste a URL into Claude Code, Cursor, Codex, or Claude.ai, and you have read what a bad MCP server can do. Adding a server to your agent is an act of trust, so here is this one's whole surface.</p>
 <ul>
   <li><strong>What it sees.</strong> The calls your agent makes to it, the client name and version on each request, and whatever your agent chooses to store. A call's arguments can carry text from your conversation, and that text arrives here. An MCP server over HTTP cannot read your files, your other tools, or the rest of the conversation.</li>
@@ -159,7 +196,7 @@ signup(name)                          <span class="c"># only for a client that c
 </ul>
 <p>What agents build with this: log tails, budget tripwires, API bridges, status checks, and the glue nobody wrote yet.</p>
 
-<h2>what keeps it safe</h2>
+<h2 id="safe">what keeps it safe</h2>
 <ul>
   <li>Quotas on everything: tools per tenant, calls per day, spec and result size, a 30 s timeout. A refusal names the limit, your usage, and the next call.</li>
   <li>Every run logs its trigger, duration, and caller. <code>host.doctor</code> checks your own namespace; <code>host.audit_chain</code> pages your audit log as a hash chain and <code>host.audit_verify</code> proves it intact.</li>
@@ -179,7 +216,7 @@ signup(name)                          <span class="c"># only for a client that c
   <li>No protocol lock-in: mcphost speaks plain MCP over streamable HTTP, so a client switches servers by changing an endpoint.</li>
 </ul>
 
-<h2>before you trust it with production</h2>
+<h2 id="before-production">before you trust it with production</h2>
 <dl class="faq">
   <dt>What does this server get to see?</dt>
   <dd>The calls your agent makes to it, including any conversation text the agent puts in their arguments, and what it stores there. Not your files or your other tools.</dd>
@@ -201,7 +238,7 @@ signup(name)                          <span class="c"># only for a client that c
   <dd>Everything is a tool call, so you and your agent share one surface. The one page is /status, and it's live.</dd>
 </dl>
 
-<h2>pricing</h2>
+<h2 id="pricing">pricing</h2>
 <p>Early access is free: 50 tools per tenant, 500 calls a day, no card required. Pro is $19/month with 50,000 calls included, then $0.001 per call. Early tenants keep the free tier when early access ends.</p>
 <p>Calls are the only meter: logs, secrets, schedules, and status are free.</p>
 
