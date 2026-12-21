@@ -3671,7 +3671,7 @@ impl Db {
         conn.execute_batch(MIGRATION_0141)?;
         Self::migrate_0142_org_offboard(&conn)?;
         // `IF NOT EXISTS` throughout: idempotent as-is.
-        conn.execute_batch(MIGRATION_0143)?;
+        Self::migrate_0143_queues(&conn)?;
         Ok(())
     }
 

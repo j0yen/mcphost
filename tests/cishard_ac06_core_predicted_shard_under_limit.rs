@@ -154,7 +154,7 @@ fn a_prediction_between_the_warn_and_fail_lines_warns_and_passes() {
 fn a_prediction_above_the_fail_line_fails() {
     // Ten seconds over the fail line from `limits core`, never a restated number.
     let w = limit("CORE_FAIL_ABOVE") as u32 + 10;
-    let o = check_with_first_core_weight("overfail", w, None);
+    let o = check_with_first_core_weight("overfail", w, Some(1));
     assert!(!o.status.success(), "a {w} s prediction must fail");
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains(&format!("predicted heaviest core shard is {w}s")), "{err}");

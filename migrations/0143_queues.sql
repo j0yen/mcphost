@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS queues (
     state         TEXT    NOT NULL,
     created_at_ms INTEGER NOT NULL,
     drained_at_ms INTEGER,
+    next_idx      INTEGER NOT NULL DEFAULT 0 CHECK (next_idx >= 0),
     UNIQUE (tenant_id, name)
 );
 

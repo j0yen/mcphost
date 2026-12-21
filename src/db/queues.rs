@@ -4,7 +4,8 @@
 //! Every multi-row decision (the quota check beside the insert, the claim
 //! beside the run insert, a state change beside its drained check) is ONE
 //! [`Db::with_conn`] closure, which the single-writer connection serialises:
-//! no second caller can interleave, so no lock or retry is needed.
+//! pushes additionally acquire an immediate transaction before reading state
+//! so independent SQLite connections cannot allocate overlapping ranges.
 
 use super::*;
 use crate::events::QueueState;
@@ -206,7 +207,36 @@ fn settle_drained(conn: &Connection, now_ms: i64, only_queue: Option<i64>) -> Re
     Ok(n)
 }
 
+/// Reserve and insert under the same immediate transaction. Retention may
+/// erase every item, but never the queue's next position.
+fn reserve_indices(conn: &Connection, queue_id: i64, len: usize) -> Result<i64, AppError> {
+    let next: i64 = conn.query_row("SELECT next_idx FROM queues WHERE id=?1", [queue_id], |r| r.get(0))?;
+    let end = next.checked_add(len as i64).ok_or_else(|| AppError::Storage("queue index exhausted".into()))?;
+    if conn.execute("UPDATE queues SET next_idx=?1 WHERE id=?2", [end, queue_id])? != 1 {
+        return Err(AppError::Storage("queue allocation failed".into()));
+    }
+    Ok(next)
+}
+
 impl Db {
+    pub(super) fn migrate_0143_queues(conn: &Connection) -> Result<(), AppError> {
+        atomic(conn, |conn| {
+            conn.execute_batch(MIGRATION_0143)?;
+            if !conn.prepare("SELECT 1 FROM pragma_table_info('queues') WHERE name='next_idx'")?.exists([])? {
+                // Earlier candidates did not persist positions. AUTOINCREMENT's
+                // global high-water mark bounds even a fully pruned queue; a
+                // gap is safer than reissuing an identity from another run.
+                conn.execute_batch(
+                    "ALTER TABLE queues ADD COLUMN next_idx INTEGER NOT NULL DEFAULT 0 CHECK (next_idx >= 0);
+                     UPDATE queues SET next_idx = max(
+                         coalesce((SELECT seq FROM sqlite_sequence WHERE name='queue_items'), 0),
+                         coalesce((SELECT max(idx)+1 FROM queue_items WHERE queue_id=queues.id), 0));"
+                )?;
+            }
+            Ok(())
+        })
+    }
+
     /// R2: inserts a queue unless the name is taken or the tenant holds `queues_max` already.
     pub async fn queue_create(
         &self,
@@ -300,42 +330,43 @@ impl Db {
 
     /// R3: inserts already-validated items in push order. The state check, the
     /// ceiling check (the tenant's pending plus running across its queues) and the
-    /// insert are one closure, so a concurrent drain or push cannot slip between.
+    /// insert are one transaction, so a concurrent drain or push cannot slip between.
     pub async fn queue_push(&self, tenant_id: i64, queue_id: i64, items: Vec<String>, items_max: i64) -> Result<QueuePush, AppError> {
         let now_ms = crate::state::now_unix_ms();
         self.with_conn(move |conn| {
-            let Some(state) = conn
-                .query_row("SELECT state FROM queues WHERE id = ?1 AND tenant_id = ?2", params![queue_id, tenant_id], |r| r.get::<_, String>(0))
-                .optional()?
-            else {
-                return Ok(QueuePush::Gone);
-            };
-            if state != QueueState::Active.as_str() && state != QueueState::Paused.as_str() {
-                return Ok(QueuePush::NotAccepting(state));
-            }
-            let used: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM queue_items i JOIN queues q ON q.id = i.queue_id \
-                 WHERE q.tenant_id = ?1 AND i.status IN ('pending', 'running')",
-                params![tenant_id],
-                |r| r.get(0),
-            )?;
-            if used + items.len() as i64 > items_max {
-                return Ok(QueuePush::Quota { used });
-            }
-            if items.is_empty() {
-                return Ok(QueuePush::Pushed { first_idx: None, last_idx: None });
-            }
-            let next: i64 = conn.query_row("SELECT COALESCE(MAX(idx) + 1, 0) FROM queue_items WHERE queue_id = ?1", params![queue_id], |r| r.get(0))?;
             atomic(conn, |conn| {
+                let Some(state) = conn
+                    .query_row("SELECT state FROM queues WHERE id = ?1 AND tenant_id = ?2", params![queue_id, tenant_id], |r| r.get::<_, String>(0))
+                    .optional()?
+                else {
+                    return Ok(QueuePush::Gone);
+                };
+                if state != QueueState::Active.as_str() && state != QueueState::Paused.as_str() {
+                    return Ok(QueuePush::NotAccepting(state));
+                }
+                let used: i64 = conn.query_row(
+                    "SELECT COUNT(*) FROM queue_items i JOIN queues q ON q.id = i.queue_id \
+                     WHERE q.tenant_id = ?1 AND i.status IN ('pending', 'running')",
+                    params![tenant_id],
+                    |r| r.get(0),
+                )?;
+                if used + items.len() as i64 > items_max {
+                    return Ok(QueuePush::Quota { used });
+                }
+                if items.is_empty() {
+                    return Ok(QueuePush::Pushed { first_idx: None, last_idx: None });
+                }
+                let next = reserve_indices(conn, queue_id, items.len())?;
                 let mut ins = conn.prepare_cached(
                     "INSERT INTO queue_items (queue_id, idx, item_json, status, attempts, pushed_at_ms) VALUES (?1, ?2, ?3, 'pending', 0, ?4)",
                 )?;
                 for (n, item) in items.iter().enumerate() {
-                    ins.execute(params![queue_id, next + n as i64, item, now_ms])?;
+                    if ins.execute(params![queue_id, next + n as i64, item, now_ms])? != 1 {
+                        return Err(AppError::Storage("queue item not inserted".into()));
+                    }
                 }
-                Ok(())
-            })?;
-            Ok(QueuePush::Pushed { first_idx: Some(next), last_idx: Some(next + items.len() as i64 - 1) })
+                Ok(QueuePush::Pushed { first_idx: Some(next), last_idx: Some(next + items.len() as i64 - 1) })
+            })
         })
         .await
     }
@@ -535,14 +566,16 @@ impl Db {
     pub async fn queue_test_insert_item(&self, queue_id: i64, seed: SeedItem) -> Result<(), AppError> {
         let now_ms = crate::state::now_unix_ms();
         self.with_conn(move |conn| {
-            let next: i64 = conn.query_row("SELECT COALESCE(MAX(idx) + 1, 0) FROM queue_items WHERE queue_id = ?1", params![queue_id], |r| r.get(0))?;
-            let attempts = i64::from(seed.status != "pending");
-            conn.execute(
-                "INSERT INTO queue_items (queue_id, idx, item_json, status, run_id, attempts, pushed_at_ms, ended_at_ms) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![queue_id, next, seed.item_json, seed.status, seed.run_id, attempts, now_ms, seed.ended_at_ms],
-            )?;
-            Ok(())
+            atomic(conn, |conn| {
+                let next = reserve_indices(conn, queue_id, 1)?;
+                let attempts = i64::from(seed.status != "pending");
+                conn.execute(
+                    "INSERT INTO queue_items (queue_id, idx, item_json, status, run_id, attempts, pushed_at_ms, ended_at_ms) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![queue_id, next, seed.item_json, seed.status, seed.run_id, attempts, now_ms, seed.ended_at_ms],
+                )?;
+                Ok(())
+            })
         })
         .await
     }
