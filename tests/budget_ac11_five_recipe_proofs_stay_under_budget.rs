@@ -141,7 +141,7 @@ async fn uptime_probes_recipe_workload_stays_under_budget() {
     let client = McpClient::with_bearer(&server.base_url, &key);
     let _egress_guard = uptime_probes::grant_egress(&server, &ns).await;
 
-    uptime_probes::set_targets(&client, &[healthy_url.clone()]).await;
+    uptime_probes::set_targets(&client, std::slice::from_ref(&healthy_url)).await;
     uptime_probes::publish_probe(&client).await;
     uptime_probes::publish_status(&client).await;
     let trigger_id = uptime_probes::set_probe_schedule(&client).await;
