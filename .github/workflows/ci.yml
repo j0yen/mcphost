@@ -288,7 +288,42 @@ jobs:
           # The shell runs with -e and pipefail: a bare failing pipeline would end the
           # step before the report below, so the failed test would never be named.
           status=0
-          cargo test --locked $flags -- --nocapture 2>&1 | tee /tmp/cargo-test.log || status=$?
+          # outsch_ac01's two corpus readers read target/outsch/ (tests/common/mod.rs
+          # outsch_rows), which every test run here appends to. On the shard holding
+          # suite_core_11 (keyed on the suite, never a shard number: the weights decide)
+          # any prior capture is moved aside, never deleted, so the run starts on an empty
+          # one; the producer phase skips exactly the two readers and the reader phase
+          # then runs each of them once on that capture. Any other shard runs unchanged.
+          case " $flags " in
+            *" --test suite_core_11 "*)
+              r1=outsch_ac01_oneof_budget_falsifier::at_most_ten_percent_of_tools_need_a_oneof_of_more_than_three_branches
+              r2=outsch_ac01_oneof_budget_falsifier::the_corpus_covers_at_least_eighty_percent_of_registered_tools
+              if [ -e target/outsch ]; then
+                aside=$(mktemp -d target/outsch-prior.XXXXXX)
+                mv target/outsch "$aside/"
+                echo "suite_core_11: prior target/outsch moved aside to $aside/outsch"
+              fi
+              mkdir target/outsch
+              : > /tmp/cargo-test.log
+              producer_status=0
+              cargo test --locked $flags -- --nocapture --exact --skip "$r1" --skip "$r2" 2>&1 | tee -a /tmp/cargo-test.log || producer_status=$?
+              reader_status=0
+              cargo test --locked --test suite_core_11 -- --nocapture --exact "$r1" "$r2" 2>&1 | tee -a /tmp/cargo-test.log || reader_status=$?
+              echo "suite_core_11: producer phase exit $producer_status, reader phase exit $reader_status"
+              status=$producer_status
+              [ "$status" -ne 0 ] || status=$reader_status
+              for r in "$r1" "$r2"; do
+                runs=$(grep -cE "^test $r \.\.\. (ok|FAILED)$" /tmp/cargo-test.log || true)
+                if [ "$runs" -ne 1 ]; then
+                  echo "::error::$r ran $runs times in this shard, expected exactly once (reader phase)"
+                  [ "$status" -ne 0 ] || status=1
+                fi
+              done
+              ;;
+            *)
+              cargo test --locked $flags -- --nocapture 2>&1 | tee /tmp/cargo-test.log || status=$?
+              ;;
+          esac
           run_s=$(( $(date +%s) - start ))
           ./scripts/ci-shard-report.sh core "$shard" "$total" "$build_s" "$run_s" /tmp/cargo-test.log "$status"
 
