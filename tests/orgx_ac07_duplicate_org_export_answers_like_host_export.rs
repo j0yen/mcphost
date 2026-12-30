@@ -7,9 +7,8 @@
 use crate::common;
 use common::TestServer;
 use common::orgx::fixture_org;
-use common::extract_structured;
 use mcphost::export::{EXPORT_TOOL_NAME, ORG_EXPORT_TOOL_NAME};
-use serde_json::{Value, json};
+use serde_json::json;
 
 #[tokio::test]
 async fn orgx_ac07() {
@@ -27,19 +26,25 @@ async fn orgx_ac07() {
         .query_row("SELECT COUNT(*) FROM runs", [], |r| r.get(0))
         .expect("count");
 
-    let org_dup = extract_structured(&fx.owner.tools_call("host.org.export", json!({})).await.expect("org export duplicate"));
-    let own_dup = extract_structured(&fx.owner.tools_call("host.export", json!({})).await.expect("host.export duplicate"));
+    // `host.export`'s duplicate is the typed `export_in_progress` refusal
+    // (PRD-mcphost-export-data-class-completeness-v2 AC4); `host.org.export`
+    // answers the same way for its own running run.
+    let org_dup = fx.owner.tools_call("host.org.export", json!({})).await.expect_err("org export duplicate is refused");
+    let own_dup = fx.owner.tools_call("host.export", json!({})).await.expect_err("host.export duplicate is refused");
 
-    assert_eq!(org_dup["run_id"], json!(org_run), "names the running org export: {org_dup}");
-    assert_eq!(own_dup["run_id"], json!(tenant_run), "{own_dup}");
+    assert_eq!(org_dup.error_code.as_deref(), Some("export_in_progress"), "{org_dup:?}");
+    assert_eq!(own_dup.error_code.as_deref(), Some("export_in_progress"), "{own_dup:?}");
+    assert_eq!(org_dup.data["run_id"], json!(org_run), "names the running org export: {org_dup:?}");
+    assert_eq!(own_dup.data["run_id"], json!(tenant_run), "{own_dup:?}");
     // Field for field the same answer once each names its own running run.
-    let with_run = |v: &Value, run: &str| {
-        let mut v = v.clone();
-        v["run_id"] = json!(if v["run_id"] == json!(run) { "<running>" } else { "<other>" });
-        v
+    let with_run = |e: &common::RpcError, run: &str| {
+        let mut data = e.data.clone();
+        data["started_unix"] = json!("<t>");
+        data["request_id"] = json!("<req>");
+        json!({"error_code": e.error_code, "message": e.message, "data": data}).to_string().replace(run, "<running>")
     };
     assert_eq!(with_run(&org_dup, org_run), with_run(&own_dup, tenant_run), "same fields and values as host.export's duplicate");
-    assert_eq!(org_dup["status"], json!("running"));
+    assert_eq!(org_dup.data["entries_done"], json!(0));
 
     let runs_after: i64 = rusqlite::Connection::open(server.data_dir.0.join("mcphost.db"))
         .expect("raw db")

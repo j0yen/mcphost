@@ -34,7 +34,7 @@ async fn probe_deletes_checks_rows_older_than_24h() {
     let client = McpClient::with_bearer(&server.base_url, &key);
     let _egress_guard = uptime_probes::grant_egress(&server, &ns).await;
 
-    uptime_probes::set_targets(&client, &[url.clone()]).await;
+    uptime_probes::set_targets(&client, std::slice::from_ref(&url)).await;
 
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

@@ -6,15 +6,18 @@
 const INDEX_HTML: &str = include_str!("../www/index.html");
 
 const CONNECT_HEADING: &str = "<h2>connect</h2>";
-const NEXT_HEADING: &str = "<h2>one night on mcphost</h2>";
+/// The section ends at whichever `<h2>` follows it, so renaming the next
+/// section does not move this boundary.
+const NEXT_HEADING: &str = "<h2>";
 
 fn connect_section() -> &'static str {
     let start = INDEX_HTML
         .find(CONNECT_HEADING)
         .expect("www/index.html must have a 'connect' section");
-    let end = INDEX_HTML[start..]
+    let body = start + CONNECT_HEADING.len();
+    let end = INDEX_HTML[body..]
         .find(NEXT_HEADING)
-        .map(|offset| start + offset)
+        .map(|offset| body + offset)
         .expect("a heading must follow the connect section");
     &INDEX_HTML[start..end]
 }
